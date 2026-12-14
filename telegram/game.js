@@ -117,7 +117,8 @@ export async function onGameUpdate(env,update,telegram){
  const preview=()=>display(header('ПРОФИЛЬ ПЕРСОНАЖА')+review(row.s)+'\n\nПрофиль не запускает историю. Проверка совместимости сил и мира будет доступна на следующем этапе.',[['Подтвердить анкету','confirm_profile'],['Изменить анкету','edit_profile'],...BACK]);
  const settings=()=>display(header('НАСТРОЙКИ')+'Личные настройки. Ядро защищено CORE LOCK.',[...Object.entries(PREFERENCES).map(([k,v])=>[v,'pref:'+k]),['Обновления','update_settings'],['Системные правила','rules'],['Конфиденциальность и удаление','privacy'],...BACK]);
  const archive=()=>display(header('АРХИВ')+(row.s.saves.length?row.s.saves.map((v,i)=>(i+1)+'. '+v.at+' · '+(profileInfo(v).name||'Анкета')).join('\n'):'Нет сохранений.')+'\nСнимки пока содержат анкету и личные настройки.',[['Создать сохранение','save'],...row.s.saves.map((v,i)=>['Загрузить №'+(i+1),'load:'+i]),['Экспортировать данные','export'],...BACK]);
- const updates=()=>display(header('ОБНОВЛЕНИЯ')+'Канал: Stable\nРежим: '+row.s.updateMode+'\n'+(row.s.lastUpdate||'Проверка не проводилась')+'\nАвтоматическая миграция новых версий пока не реализована.',[['Разрешить источник GitHub','source_yes'],['Автоматический','mode:auto'],['Полуавтоматический','mode:semi'],['Ручной','mode:manual'],['Проверить обновления','update'],...BACK]);
+ const modes={auto:'Автоматический',semi:'Полуавтоматический',manual:'Ручной'};
+ const updates=()=>display(header('ОБНОВЛЕНИЯ')+'Канал: Stable\nИсточник GitHub: '+(row.s.sourceConsent?'✅ Разрешён':'🔒 Не разрешён')+'\nРежим: '+(modes[row.s.updateMode]||modes.auto)+'\n'+(row.s.lastUpdate||'Проверка не проводилась')+'\nАвтоматическая миграция новых версий пока не реализована.',[...(!row.s.sourceConsent?[['Разрешить источник GitHub','source_yes']]:[]),...Object.entries(modes).map(([k,v])=>[(row.s.updateMode===k?'✓ ':'')+v,'mode:'+k]),['Проверить обновления','update'],...BACK]);
  // Buttons that change persistent state are revision-bound: old menus cannot overwrite new data.
  if(cb&&revision!==row.s.session+'.'+row.rev)return display('Меню устарело. Открой /menu.');
  let a=action;
@@ -188,7 +189,8 @@ export async function onGameUpdate(env,update,telegram){
   if(!await change({...s,settings:{...s.settings,[p.key]:p.value},pendingPref:null,screen:'menu'}))return;return settings();
  }
  if(a==='source_yes'){
-  if(!await change({...s,sourceConsent:true,screen:'menu'}))return;
+  const result=await stableStatus();
+  if(!await change({...s,sourceConsent:true,lastUpdate:result,screen:'menu'}))return;
   return updates();
  }
  if(a==='update_settings')return updates();

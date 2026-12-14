@@ -14,6 +14,10 @@ test('secure setup; consent, profile, snapshots, isolation, deletion, and no aut
  const env={TELEGRAM_BOT_TOKEN:'synthetic-test-token',SETUP_SECRET:'synthetic-test-only-secret-123456789', DB, AI:{run:async()=>({response:'OK'})}};
  const log=[],oldFetch=globalThis.fetch;
  globalThis.fetch=async(url,opts)=>{
+  if(url.startsWith('https://raw.githubusercontent.com/')){
+   const base=fs.existsSync('../releases/v1.0.4/engine.md')?'..':'../../ui-release/multiverse-living-world-engine';
+   return new Response(fs.readFileSync(base+'/'+url.split('/main/')[1]));
+  }
   const method=url.split('/').pop();
   const params=opts.body instanceof FormData?opts.body:JSON.parse(opts.body);
   log.push([method,params]);
@@ -39,6 +43,16 @@ test('secure setup; consent, profile, snapshots, isolation, deletion, and no aut
   await msg(123,'/start');assert.match(last().text,/Согласие|согласие/);assert.equal(state(123),undefined);
   await msg(124,'/start');assert.equal(state(124),undefined);
   await click(123,'consent~0');assert.ok(state(123));assert.equal(state(124),undefined);
+  await click(123,button('source_yes'));
+  assert.equal(row(123).sourceConsent,true);
+  assert.match(last().text,/Источник GitHub: ✅ Разрешён/);
+  assert.match(last().text,/целостность проверена/);
+  assert.equal(last().reply_markup.inline_keyboard.flat().some(b=>b.callback_data.startsWith('source_yes~')),false);
+  assert.match(last().text,/Режим: Автоматический/);
+  await click(123,button('mode:manual'));assert.match(last().text,/Режим: Ручной/);
+  await click(123,button('mode:auto'));assert.match(last().text,/Режим: Автоматический/);
+  await click(123,button('update'));assert.match(last().text,/целостность проверена/);
+
   await click(123,button('menu'));assert.equal(last().reply_markup.inline_keyboard.length,7);assert.match(last().text,/РЕЖИМ ОЖИДАНИЯ/);
   const stale=button('new');await click(123,stale);
   await msg(123,'Алекс | 16');assert.equal(row(123).section,0);
