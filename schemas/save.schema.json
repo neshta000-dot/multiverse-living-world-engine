@@ -140,6 +140,26 @@
             "locked"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": "1.0.4"
+            },
+            "config_sha256": {
+              "const": "c4fcc14659ed3c1725deca607056bb64c312ed55b0fc7b70a1e524c64cc05cc4"
+            },
+            "locked": {
+              "const": true
+            }
+          },
+          "required": [
+            "version",
+            "config_sha256",
+            "locked"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -733,8 +753,71 @@
         ],
         "properties": {
           "engine_version": {
-            "const": "1.0.3"
+            "enum": [
+              "1.0.3",
+              "1.0.4"
+            ]
           },
+          "core": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "1.0.3"
+                  },
+                  "config_sha256": {
+                    "const": "7b53b96eab5439be9c2d800314fde85e8433ab3ca8c1a83f3ac7d862a6cff8cd"
+                  },
+                  "locked": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "version",
+                  "config_sha256",
+                  "locked"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "const": "1.0.4"
+                  },
+                  "config_sha256": {
+                    "const": "c4fcc14659ed3c1725deca607056bb64c312ed55b0fc7b70a1e524c64cc05cc4"
+                  },
+                  "locked": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "version",
+                  "config_sha256",
+                  "locked"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 4
+          },
+          "engine_version": {
+            "const": "1.0.3"
+          }
+        }
+      },
+      "then": {
+        "properties": {
           "core": {
             "type": "object",
             "properties": {
@@ -743,6 +826,42 @@
               },
               "config_sha256": {
                 "const": "7b53b96eab5439be9c2d800314fde85e8433ab3ca8c1a83f3ac7d862a6cff8cd"
+              },
+              "locked": {
+                "const": true
+              }
+            },
+            "required": [
+              "version",
+              "config_sha256",
+              "locked"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 4
+          },
+          "engine_version": {
+            "const": "1.0.4"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "core": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "const": "1.0.4"
+              },
+              "config_sha256": {
+                "const": "c4fcc14659ed3c1725deca607056bb64c312ed55b0fc7b70a1e524c64cc05cc4"
               },
               "locked": {
                 "const": true

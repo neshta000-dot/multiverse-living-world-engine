@@ -146,6 +146,33 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "version": {
+            "const": "1.0.4"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "core_lock",
+          "config",
+          "config_sha256"
+        ],
+        "properties": {
+          "core_lock": {
+            "const": true
+          },
+          "update_type": {
+            "const": "PATCH"
+          },
+          "save_schema_version": {
+            "const": 4
+          }
+        }
+      }
     }
   ]
 }

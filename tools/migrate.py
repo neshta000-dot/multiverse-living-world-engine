@@ -63,3 +63,26 @@ def migrate_memory(save, *, consent=False, backup_confirmed=False, integrity_ver
     out.update(engine_version="1.0.3",schema_version=4,core={"version":"1.0.3","config_sha256":manifest["config_sha256"],"locked":True},memory=new_memory(save["core"]))
     jsonschema.validate(out,json.loads((root/"schemas/save.schema.json").read_text(encoding="utf8")))
     return out
+
+def migrate_ui(save, *, consent=False, backup_confirmed=False, integrity_verified=False):
+    if not (consent and backup_confirmed and integrity_verified):
+        raise ValueError("Consent, backup and verified release required")
+    if save.get("engine_version")!="1.0.3" or save.get("schema_version")!=4:
+        raise ValueError("Unsupported source")
+    root=Path(__file__).resolve().parents[1]
+    import jsonschema
+    schema=json.loads((root/"schemas/save.schema.json").read_text(encoding="utf8"))
+    try: jsonschema.validate(save,schema)
+    except jsonschema.ValidationError as exc:raise ValueError("Invalid source snapshot") from exc
+    if save["update"].get("source") not in (None,"https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/channels/stable.json"):raise ValueError("Source conflict")
+    manifest=json.loads((root/"releases/v1.0.4/manifest.json").read_text(encoding="utf8"))
+    for p,h in ((manifest["package"],manifest["sha256"]),(manifest["config"],manifest["config_sha256"])):
+        if hashlib.sha256((root/p).read_bytes()).hexdigest()!=h:raise ValueError("Release integrity issue")
+    out=copy.deepcopy(save)
+    hist=out["memory"].setdefault("core_history",[])
+    if not isinstance(hist,list):raise ValueError("Invalid core history")
+    hist.append(copy.deepcopy(save["core"]))
+    out["engine_version"]="1.0.4"
+    out["core"]={"version":"1.0.4","config_sha256":manifest["config_sha256"],"locked":True}
+    jsonschema.validate(out,schema)
+    return out

@@ -1,0 +1,12 @@
+{
+  "from_version": "1.0.3",
+  "to_version": "1.0.4",
+  "from_schema": 4,
+  "to_schema": 4,
+  "requires_full_backup": true,
+  "requires_verified_package_and_config": true,
+  "requires_player_consent": true,
+  "preserve": "All history, memory and player data; only active engine_version and official core version/hash change; append prior core to memory.core_history.",
+  "core_config_sha256": "c4fcc14659ed3c1725deca607056bb64c312ed55b0fc7b70a1e524c64cc05cc4",
+  "retroactive_changes": false
+}

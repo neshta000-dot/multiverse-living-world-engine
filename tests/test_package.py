@@ -1,7 +1,7 @@
 import unittest, json, hashlib, pathlib, copy, sys
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"tools"))
-from migrate import migrate, migrate_corelock, migrate_memory
+from migrate import migrate, migrate_corelock, migrate_memory, migrate_ui
 from memory import new_memory, record, records, compact, checkpoint_due, complete_checkpoint, initial_boot_decision
 import jsonschema
 def read(p): return json.loads((ROOT/p).read_text(encoding="utf-8"))
@@ -15,11 +15,11 @@ class Package(unittest.TestCase):
         m=read("channels/stable.json")
         self.assertEqual(m,read("manifest.json"))
         self.assertEqual(m["channel"],"stable")
-        self.assertEqual(m["version"],"1.0.3")
-        for ver in ("1.0.0","1.0.1","1.0.2","1.0.3"):
+        self.assertEqual(m["version"],"1.0.4")
+        for ver in ("1.0.0","1.0.1","1.0.2","1.0.3","1.0.4"):
             m=read(f"releases/v{ver}/manifest.json")
             self.assertEqual(hashlib.sha256((ROOT/m["package"]).read_bytes()).hexdigest(),m["sha256"])
-        self.assertEqual((ROOT/"engine/master-prompt.md").read_bytes(),(ROOT/"releases/v1.0.3/engine.md").read_bytes())
+        self.assertEqual((ROOT/"engine/master-prompt.md").read_bytes(),(ROOT/"releases/v1.0.4/engine.md").read_bytes())
     def test_migration(self):
         s={"engine_version":"1.0.0","schema_version":1,"story_id":"test","world":{"date":"day 147"},"player":{"name":"Test"},"scene":{},"npc":[],"timeline":[],"inventory":[{"item":"book"}],"relations":[],"pending_events":[],"canon_changes":[],"settings":{"language":"ru"},"rules":{},"dialogues":[],"deceased_npc":[],"settings_history":[]}
         before=copy.deepcopy(s)
@@ -37,7 +37,7 @@ class Package(unittest.TestCase):
         self.assertTrue(c["core_lock"]["enabled"])
         self.assertEqual(c["core_lock"]["protected_modules"],list(range(1,10)))
         self.assertEqual(m["config_sha256"],hashlib.sha256((ROOT/m["config"]).read_bytes()).hexdigest())
-        self.assertEqual(m["update_type"],"MINOR")
+        self.assertEqual(m["update_type"],"PATCH")
         self.assertTrue(m["automatic_update_allowed"])
     def test_corelock_migration(self):
         s={k:[] for k in ("npc","timeline","inventory","relations","pending_events","canon_changes","dialogues","deceased_npc","settings_history")}
@@ -112,5 +112,36 @@ class Package(unittest.TestCase):
         self.assertEqual(config["presentation"]["display_name"],"MULTIVERSE LIVING WORLD")
         self.assertTrue(config["presentation"]["hide_release_titles"])
         self.assertEqual(config["engine_id"],"multiverse-living-world-engine")
-        self.assertTrue((ROOT/"engine/master-prompt.md").read_text().startswith("# MULTIVERSE LIVING WORLD V1.0.3"))
+        self.assertTrue((ROOT/"engine/master-prompt.md").read_text().startswith("# MULTIVERSE LIVING WORLD V1.0.4"))
+    def test_ui_standard(self):
+        ui=read("ui/templates.json")
+        self.assertEqual(ui,read("engine/default-config.json")["presentation"]["system_ui"])
+        self.assertEqual(list(ui["main_routes"]),list("1234567"))
+        self.assertEqual(len(ui["reincarnation_sections"]),8)
+        master=(ROOT/"engine/master-prompt.md").read_text()
+        for template in ui["templates"].values():self.assertIn(template,master)
+        self.assertEqual(ui["format"],"graphical_first_text_fallback")
+        self.assertEqual(ui["fallback_format"],"fenced_plain_text")
+        rows=ui["graphical_main"]["items"]
+        self.assertEqual([x["route"] for x in rows],["/new","catalog","/continue","/saves","/settings","/admin","/help"])
+        self.assertEqual(rows[2]["disabled_when"],"no_active_story")
+        self.assertEqual(rows[3]["title"],"Архив")
+        self.assertEqual(rows[5]["title"],"Администратор мультивселенной")
+        self.assertEqual([x["empty"] for x in ui["graphical_main"]["state"]],["Не выбран","Не создан","Не запущено"])
+        for row in rows:self.assertIn(row["title"],master)
+    def test_ui_migration_preserves_memory(self):
+        s={k:[] for k in ("npc","timeline","inventory","relations","pending_events","canon_changes","dialogues","deceased_npc","settings_history")}
+        s.update(engine_version="1.0.1",schema_version=2,story_id="test",world={"date":147},player={"name":"test"},scene={},rules={},settings={"language":"ru"},update={"channel":"stable","mode":"auto","source":None,"consent":True,"last_check":None})
+        s=migrate_corelock(s,confirmed=True,backup_confirmed=True)
+        s=migrate_memory(s,consent=True,backup_confirmed=True,integrity_verified=True)
+        s["memory"]["open_threads"]=[{"id":"T1","version":1,"game_time":None,"text":"promise","status":"confirmed","visibility":"player","refs":[]}]
+        before=copy.deepcopy(s)
+        with self.assertRaises(ValueError):migrate_ui(s,consent=True,backup_confirmed=True)
+        new=migrate_ui(s,consent=True,backup_confirmed=True,integrity_verified=True)
+        self.assertEqual(s,before)
+        self.assertEqual(new["schema_version"],4)
+        for k,v in before.items():
+            if k not in ("engine_version","core","memory"):self.assertEqual(new[k],v)
+        for k,v in before["memory"].items():self.assertEqual(new["memory"][k],v)
+        self.assertEqual(new["memory"]["core_history"],[before["core"]])
 if __name__=="__main__": unittest.main()
