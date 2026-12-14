@@ -1,0 +1,17 @@
+{
+  "name": "multiverse-living-world",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "observability": { "enabled": false },
+  "ai": { "binding": "AI" },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "multiverse-memory",
+      "database_id": "8d495cc1-24c7-4551-9d1d-71f0e65cd1e2"
+    }
+  ]
+}
