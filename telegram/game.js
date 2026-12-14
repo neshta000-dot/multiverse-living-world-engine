@@ -1,0 +1,217 @@
+// Telegram onboarding and persistent player drafts. No narrative generation in this stage.
+export const VERSION='V1.0.4';
+const REPO='https://github.com/neshta000-dot/multiverse-living-world-engine';
+const RAW='https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/';
+const ENGINE_HASH='7f374edecfbc0a89ed82103b19be099d428b64746a88fb5a32754000efc445ba';
+const CONFIG_HASH='c4fcc14659ed3c1725deca607056bb64c312ed55b0fc7b70a1e524c64cc05cc4';
+const SECTION=[
+ ['Личность','Имя | возраст (18+) | пол, раса, внешность, голос, характер, привычки. Первые два поля обязательны.'],
+ ['Мир и появление','Мир | эпоха, таймлайн, дата, место, способ появления и роль. Название мира обязательно.'],
+ ['Биография','Семья, клан, организация, статус, образование, профессия, предыстория и секреты.'],
+ ['Способности','Стартовые силы, уровень, потенциал, энергия, оружие, снаряжение и ограничения.'],
+ ['Знания и память','Память прошлой жизни, знание канона, языки, знания и навыки.'],
+ ['Отношения','Начальные знакомства, желаемые встречи, союзники и соперники. Взаимность не гарантирована.'],
+ ['Личная система','Привилегии, задания, награды, магазин, связь с администратором.'],
+ ['Цели и стиль','Главная цель, жанр, атмосфера, стиль повествования, длина, язык, ограничения содержания и дополнительные детали.']
+];
+const MENU=[['✨ Новая реинкарнация','new'],['🌐 Каталог миров','catalog'],['🔒 Продолжить историю','continue'],['🗄 Архив','archive'],['⚙️ Настройки','settings'],['👁 Администратор мультивселенной','admin'],['📖 Руководство','help']];
+const PREFERENCES={language:'Язык',style:'Стиль повествования',answer_length:'Длина ответа',content_limits:'Ограничения содержания',genre:'Жанр',atmosphere:'Атмосфера',illustrations:'Иллюстрации',notification_preferences:'Уведомления',interface_preferences:'Интерфейс',reincarnation_preferences:'Предпочтения реинкарнации'};
+const COMMANDS='status profile skills inventory equipment relations world location time timeline npc quests journal recap skip pause continue save quicksave load saves checkpoint export archive memory menu settings help admin consistency correct restart ooc style rules new update version changelog rollback channel update-settings update-status backup migrate compatibility releases repository'.split(' ');
+const BACK=[['0. Главное меню','menu']];
+const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки и сохранения, отдельно для каждого игрока. В будущих игровых сценах текст будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Без согласия данные игры не сохраняются.';
+const CREATE='CREATE TABLE IF NOT EXISTS mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)';
+const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null});
+async function hexHash(buf){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)),b=>b.toString(16).padStart(2,'0')).join('')}
+async function readRemote(path){
+ const res=await fetch(RAW+path,{redirect:'error',signal:AbortSignal.timeout(8000)});
+ if(!res.ok) throw Error('source unavailable');
+ const b=await res.arrayBuffer();
+ if(b.byteLength>250000)throw Error('oversize');
+ return b;
+}
+export async function stableStatus(){
+ try{
+  const m=JSON.parse(new TextDecoder().decode(await readRemote('channels/stable.json')));
+  if(m.engine_id!=='multiverse-living-world-engine'||m.channel!=='stable'||!/^\d+\.\d+\.\d+$/.test(m.version))return 'Манифест Stable не прошёл проверку. Версия не изменена.';
+  if(m.version!=='1.0.4')return 'Stable: V'+m.version+'. Переход пока не поддержан Telegram-адаптером. Текущая версия сохранена.';
+  if(m.package!=='releases/v1.0.4/engine.md'||m.config!=='releases/v1.0.4/config.json'||m.sha256!==ENGINE_HASH||m.config_sha256!==CONFIG_HASH||m.core_lock!==true)return 'Конфликт манифеста. Версия не изменена.';
+  const [rules,config]=await Promise.all([readRemote(m.package),readRemote(m.config)]);
+  if(await hexHash(rules)!==ENGINE_HASH||await hexHash(config)!==CONFIG_HASH)return 'Ошибка целостности пакета. Версия не изменена.';
+  const cfg=JSON.parse(new TextDecoder().decode(config));
+  if(cfg.modules.length!==9||cfg.modules.reduce((n,x)=>n+Object.keys(x.parameters).length,0)!==160)return 'Конфликт конфигурации. Версия не изменена.';
+  return 'V1.0.4 · Stable — актуальная версия, целостность проверена.';
+ }catch{return 'GitHub недоступен. Сохраняется V1.0.4.'}
+}
+const header=(title)=>'🌌 MULTIVERSE LIVING WORLD\n'+VERSION+'\n━━━━━━━━━━━━━━━━━━━━━━\n'+title+'\n\n';
+const clean=(s)=>String(s??'').trim();
+function profileInfo(s){
+ const [name,age]=clean(s.profile[0]).split('|').map(x=>x.trim());
+ const world=clean(s.profile[1]).split('|')[0].trim();
+ return {name:name||'',age:age||'',world};
+}
+function validSection(i,v){
+ if(i===0){const [name,age]=v.split('|').map(x=>x.trim());return !!name&&name.length<=100&&/^\d{1,3}$/.test(age||'')&&Number(age)>=18;}
+ if(i===1)return !!v.split('|')[0].trim()&&v.split('|')[0].trim().length<=150;
+ return true;
+}
+function review(s){return SECTION.map(([name],i)=>(i+1)+'. '+name+'\n'+(s.profile[i]||'Не указано')).join('\n\n')}
+function routeButton(name,data,rev){return [{text:name,callback_data:data+'~'+rev}]}
+async function get(db,id){
+ const row=await db.prepare('SELECT rev, state FROM mlw_players_v1 WHERE telegram_id=?').bind(id).first();
+ return row?{rev:Number(row.rev),s:JSON.parse(row.state)}:null;
+}
+async function persist(db,id,row,s){
+ const r=await db.prepare('UPDATE mlw_players_v1 SET rev=rev+1,state=? WHERE telegram_id=? AND rev=?').bind(JSON.stringify(s),id,row.rev).run();
+ return r.meta.changes===1?{rev:row.rev+1,s}:null;
+}
+export async function onGameUpdate(env,update,telegram){
+ const cb=update.callback_query,msg=cb?.message||update.message;
+ if(msg?.chat?.type!=='private')return;
+ const actor=cb?.from?.id??msg.from?.id;
+ if(!Number.isSafeInteger(actor)||actor!==msg.chat.id)return;
+ const id=String(actor);
+ const text=typeof msg.text==='string'?msg.text.trim():'';
+ const [action,revision]=cb?String(cb.data||'').split('~'):['',''];
+ const command=!cb&&text.startsWith('/')?text.split(/\s+/)[0].split('@')[0]:'';
+ const send=async(t,buttons=[],rev=0)=>{
+  // All user input is plain text; split by UTF-16-safe chunks below Telegram's limit.
+  const chunks=[];let current='';
+  for(const ch of t){if(current.length+ch.length>3800){chunks.push(current);current=''}current+=ch}
+  if(current)chunks.push(current);
+  for(let i=0;i<chunks.length;i++)await telegram(env,'sendMessage',{chat_id:actor,text:chunks[i],...(i===chunks.length-1&&buttons.length?{reply_markup:{inline_keyboard:buttons.map(([label,a])=>routeButton(label,a,rev))}}:{})});
+ };
+ if(cb)await telegram(env,'answerCallbackQuery',{callback_query_id:cb.id});
+ if(!cb&&!text)return;
+ if(command==='/version')return send(VERSION);
+ if(command==='/repository')return send(REPO);
+ if(command==='/changelog')return send(REPO+'/blob/main/CHANGELOG.md');
+ if(command==='/channel')return send('Stable');
+ if(command==='/rules')return send('🔒 Системные правила неизменяемы. 9 модулей, 160 параметров, 48 официальных команд.\n'+REPO+'/blob/main/releases/v1.0.4/engine.md');
+ if(command==='/privacy')return send(PRIVACY);
+ await env.DB.prepare(CREATE).run();
+ let row=await get(env.DB,id);
+ if(!row){
+  if(action==='consent'){
+   const initial={...fresh(),recentUpdateIds:Number.isSafeInteger(update.update_id)?[update.update_id]:[]};
+   await env.DB.prepare('INSERT OR IGNORE INTO mlw_players_v1 (telegram_id,rev,state) VALUES (?,1,?)').bind(id,JSON.stringify(initial)).run();
+   row=await get(env.DB,id);
+   return send('Согласие принято. Для проверки правил и совместимых обновлений разреши чтение единственного публичного источника GitHub. Данные игроков туда не отправляются.',[['Разрешить проверку Stable','source_yes'],['Пока без обновлений','menu']],row.s.session+'.'+row.rev);
+  }
+  if(action==='decline'||command==='/delete_data')return send('Игровые данные на сервере не сохранены. Для начала используй /start.');
+  if(command==='/start'||command==='/menu'||!cb)return send(PRIVACY,[['Мне 18+ · Согласен','consent'],['Отказаться','decline']]);
+  return send('Сначала /start.');
+ }
+ const s=row.s;
+ if(Number.isSafeInteger(update.update_id)&&s.recentUpdateIds?.includes(update.update_id))return;
+ const display=(t,b=[])=>send(t,b,row.s.session+'.'+row.rev);
+ const change=async(next)=>{
+  const r=await persist(env.DB,id,row,{...next,recentUpdateIds:[...(row.s.recentUpdateIds||[]),...(Number.isSafeInteger(update.update_id)?[update.update_id]:[])].slice(-32)});
+  if(!r){await send('Другой запрос уже изменил состояние. Открой /menu и повтори действие.');return false}
+  row=r;return true;
+ };
+ const menu=async()=>{
+  const p=profileInfo(row.s);
+  return display(header('Главное меню')+'Между мирами пробуждается пространство вне времени.\n\nМир: '+(p.world||'Не выбран')+'\nПерсонаж: '+(p.name||'Не создан')+'\nИгровое время: Не запущено\n\n◇ РЕЖИМ ОЖИДАНИЯ ◇',MENU);
+ };
+ const section=()=>display(header('РЕИНКАРНАЦИЯ · '+(row.s.section+1)+'/8 — '+SECTION[row.s.section][0])+SECTION[row.s.section][1]+'\n\n'+(row.s.profile[row.s.section]?'Сохранено: '+row.s.profile[row.s.section]+'\n\n':'')+'Отправь ответ одним сообщением.',[...(row.s.section>=2?[['Пропустить','skip_section']]:[]),...(row.s.section>0?[['Назад','prev_section']]:[]),...BACK]);
+ const preview=()=>display(header('ПРОФИЛЬ ПЕРСОНАЖА')+review(row.s)+'\n\nПрофиль не запускает историю. Проверка совместимости сил и мира будет доступна на следующем этапе.',[['Подтвердить анкету','confirm_profile'],['Изменить анкету','edit_profile'],...BACK]);
+ const settings=()=>display(header('НАСТРОЙКИ')+'Личные настройки. Ядро защищено CORE LOCK.',[...Object.entries(PREFERENCES).map(([k,v])=>[v,'pref:'+k]),['Обновления','update_settings'],['Системные правила','rules'],['Конфиденциальность и удаление','privacy'],...BACK]);
+ const archive=()=>display(header('АРХИВ')+(row.s.saves.length?row.s.saves.map((v,i)=>(i+1)+'. '+v.at+' · '+(profileInfo(v).name||'Анкета')).join('\n'):'Нет сохранений.')+'\nСнимки пока содержат анкету и личные настройки.',[['Создать сохранение','save'],...row.s.saves.map((v,i)=>['Загрузить №'+(i+1),'load:'+i]),['Экспортировать данные','export'],...BACK]);
+ const updates=()=>display(header('ОБНОВЛЕНИЯ')+'Канал: Stable\nРежим: '+row.s.updateMode+'\n'+(row.s.lastUpdate||'Проверка не проводилась')+'\nАвтоматическая миграция новых версий пока не реализована.',[['Разрешить источник GitHub','source_yes'],['Автоматический','mode:auto'],['Полуавтоматический','mode:semi'],['Ручной','mode:manual'],['Проверить обновления','update'],...BACK]);
+ // Buttons that change persistent state are revision-bound: old menus cannot overwrite new data.
+ if(cb&&revision!==row.s.session+'.'+row.rev)return display('Меню устарело. Открой /menu.');
+ let a=action;
+ if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'profile','/save':'save','/quicksave':'save','/checkpoint':'save','/backup':'save','/export':'export','/memory':'memory','/update':'update','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
+ if(a==='menu'||a==='continue'){
+  if(s.sourceConsent){const result=await stableStatus();if(result!==s.lastUpdate){if(!await change({...s,lastUpdate:result,screen:'menu'}))return;}else if(s.screen!=='menu'&&!await change({...s,screen:'menu'}))return;
+   if(!result.includes('актуальная версия'))await display(result);
+  }else if(s.screen!=='menu'&&!await change({...s,screen:'menu'}))return;
+  if(a==='continue')await display('Нет активной истории. Анкета доступна через «Новая реинкарнация».');
+  return menu();
+ }
+ if(['catalog','archive','settings','admin','help','privacy','update_settings','rules','save'].includes(a)&&s.screen!=='menu'){if(!await change({...s,screen:'menu',pendingPref:null}))return;}
+ if(a==='new'||a==='edit_profile'){
+  if(!await change({...s,screen:'draft',section:a==='edit_profile'||s.confirmed?0:s.section,confirmed:false}))return;
+  return section();
+ }
+ if(a==='catalog')return display(header('КАТАЛОГ МИРОВ')+'Фэнтези, научная фантастика, современность, магическая академия, космические миры, оригинальные вселенные. Любой мир можно указать в анкете вручную.',[['Перейти к анкете','new'],...BACK]);
+ if(a==='profile'){if(validSection(0,clean(s.profile[0]))&&validSection(1,clean(s.profile[1]))&&s.screen!=='review'&&!s.confirmed){if(!await change({...s,screen:'review'}))return;}return preview();}
+ if(a==='confirm_profile'){
+  if(s.screen!=='review'||!validSection(0,clean(s.profile[0]))||!validSection(1,clean(s.profile[1])))return display('Сначала заполни обязательные поля и открой предварительный просмотр.',[['Анкета','new'],...BACK]);
+  if(!await change({...s,confirmed:true,screen:'menu'}))return;
+  return display(header('РЕИНКАРНАЦИЯ')+'Анкета подтверждена и сохранена. Совместимость и запуск истории пока недоступны.',BACK);
+ }
+ if(a==='prev_section'||a==='skip_section'||(!a&&!command&&s.screen==='draft')){
+  if(s.screen!=='draft')return display('Открой анкету.',[['Анкета','new']]);
+  let n=s.section,profile=[...s.profile];
+  if(a==='prev_section')n=Math.max(0,n-1);
+  else if(a==='skip_section'){if(n<2)return section();profile[n]=null;n++}
+  else{if(text.length>700||!validSection(n,text))return display('Проверь формат и обязательные поля. Максимум 700 символов на раздел.');profile[n]=text;n++}
+  if(!await change({...s,profile,section:Math.min(7,n),screen:n===8?'review':'draft',confirmed:false}))return;
+  return n===8?preview():section();
+ }
+ if(a==='archive')return archive();
+ if(a==='save'){
+  if(s.saves.length>=5)return display('Достигнут лимит 5 снимков предварительной анкеты. Экспортируй данные. Новые снимки пока не создаются.',BACK);
+  const snapshot={at:new Date().toISOString(),profile:[...s.profile],settings:{...s.settings},confirmed:s.confirmed,section:s.section,engine:s.engine};
+  if(!await change({...row.s,saves:[...s.saves,snapshot]}))return;
+  return archive();
+ }
+ if(a.startsWith('load:')){
+  const i=Number(a.slice(5));if(!s.saves[i])return archive();
+  return display('Загрузить снимок №'+(i+1)+'? Текущая анкета будет заменена, остальные снимки сохранятся.',[['Подтвердить загрузку','restore:'+i],...BACK]);
+ }
+ if(a.startsWith('restore:')){
+  const v=s.saves[Number(a.slice(8))];if(!v)return archive();
+  if(!await change({...s,profile:[...v.profile],settings:{...v.settings},confirmed:false,section:v.section,screen:'draft'}))return;
+  return section();
+ }
+ if(a==='export'||a==='memory'){
+  if(a==='memory')return display('Серверная память: анкета '+(s.confirmed?'подтверждена':'не подтверждена')+'; снимков '+s.saves.length+'. История не запущена; событий и NPC пока нет.',[['Экспорт','export'],...BACK]);
+  // Export only the requesting player's data, no Telegram identifier, no credentials.
+  const f=new FormData();f.set('chat_id',id);f.set('document',new Blob([JSON.stringify(Object.fromEntries(Object.entries({...s,exportedAt:new Date().toISOString()}).filter(([k])=>!['session','recentUpdateIds','pendingPref'].includes(k))),null,2)],{type:'application/json'}),'MLW_PLAYER_DRAFT.json');
+  await telegram(env,'sendDocument',f);return;
+ }
+ if(a==='settings')return settings();
+ if(a.startsWith('pref:')&&Object.hasOwn(PREFERENCES,a.slice(5))){
+  const key=a.slice(5);
+  if(!await change({...s,screen:'pref:'+key}))return;
+  return display(header(PREFERENCES[key])+'Текущее: '+(s.settings[key]||'По умолчанию')+'\nВведи значение (до 300 символов).',BACK);
+ }
+ if(!a&&!command&&s.screen.startsWith('pref:')){
+  const key=s.screen.slice(5);if(!Object.hasOwn(PREFERENCES,key)||text.length>300)return display('Значение не принято.');
+  if(!await change({...s,pendingPref:{key,value:text},screen:'pref_confirm'}))return;
+  return display('Сохранить личную настройку «'+PREFERENCES[key]+'»?\n'+text,[['Подтвердить','pref_confirm'],...BACK]);
+ }
+ if(a==='pref_confirm'){
+  const p=s.pendingPref;if(s.screen!=='pref_confirm'||!p||!Object.hasOwn(PREFERENCES,p.key))return settings();
+  if(!await change({...s,settings:{...s.settings,[p.key]:p.value},pendingPref:null,screen:'menu'}))return;return settings();
+ }
+ if(a==='source_yes'){
+  if(!await change({...s,sourceConsent:true,screen:'menu'}))return;
+  return updates();
+ }
+ if(a==='update_settings')return updates();
+ if(a.startsWith('mode:')&&['auto','semi','manual'].includes(a.slice(5))){
+  if(!await change({...s,updateMode:a.slice(5)}))return;return updates();
+ }
+ if(a==='update'){
+  if(!s.sourceConsent)return display('Сначала разреши проверку утверждённого источника.',[['Разрешить','source_yes'],...BACK]);
+  const result=await stableStatus();
+  if(!await change({...s,lastUpdate:result}))return;
+  return updates();
+ }
+ if(a==='privacy')return display(PRIVACY,[['Отозвать согласие и удалить','delete_confirm'],...BACK]);
+ if(a==='delete_confirm')return display('Удалить все анкеты, настройки и снимки с активного сервера? Операция необратима. Экспортируй их заранее.',[['Да, удалить данные','delete_execute'],['Отмена','menu']]);
+ if(a==='delete_execute'){
+  const r=await env.DB.prepare('DELETE FROM mlw_players_v1 WHERE telegram_id=? AND rev=?').bind(id,row.rev).run();
+  return send(r.meta.changes===1?'Активные игровые данные удалены, согласие отозвано. /start — новое согласие. Сообщения в Telegram и резервные копии провайдеров удаляются отдельно.':'Состояние изменилось. Повтори запрос.');
+ }
+ if(a==='rules')return display('🔒 9 модулей · 160 параметров · 48 команд\n'+REPO+'/blob/main/releases/v1.0.4/engine.md',BACK);
+ if(a==='help')return display(header('РУКОВОДСТВО')+'Доступно сейчас: /menu /new /profile /settings /save /saves /export /memory /update /version /rules /privacy /delete_data.\n\nПолный официальный справочник: '+REPO+'/blob/main/engine/commands.md\nОстальные игровые команды будут подключены позже.',BACK);
+ if(a==='admin')return display(header('АДМИНИСТРАТОР МУЛЬТИВСЕЛЕННОЙ')+'Связь появится после подключения игрового повествования. Поддержка: '+REPO+'/issues',BACK);
+ if(a==='compatibility')return display('Проверка законов выбранного мира будет подключена до запуска истории. Пока проверяются только обязательные поля анкеты.',BACK);
+ if(a==='releases')return display(REPO+'/tree/main/releases',BACK);
+ if(command&&COMMANDS.includes(command.slice(1)))return display('Команда пока недоступна в Telegram-версии. История не запущена.',BACK);
+ return display('Открой /menu или /new. История не запущена.',BACK);
+}
