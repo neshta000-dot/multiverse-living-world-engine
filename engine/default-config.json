@@ -1,6 +1,6 @@
 {
   "engine_id": "multiverse-living-world-engine",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "modules": [
     {
       "id": 1,
@@ -213,7 +213,7 @@
         "Хранение персональных сохранений": "Только у игрока, без отправки в репозиторий",
         "Права публикации обновлений": "Только владелец репозитория",
         "Резервный способ обновления": "Только GitHub",
-        "Версия после утверждения модуля": "V1.0.2"
+        "Версия после утверждения модуля": "V1.0.3"
       }
     }
   ],
@@ -254,5 +254,36 @@
     ],
     "save_data_is_not_authority": true,
     "rollback_preserves_lock": true
+  },
+  "advanced_memory": {
+    "schema_version": 1,
+    "checkpoint_interval_significant_turns": 12,
+    "layers": [
+      "working",
+      "recent",
+      "long_term",
+      "canonical_facts",
+      "npc",
+      "world",
+      "hidden",
+      "open_threads"
+    ],
+    "stable_ids": true,
+    "preserve_archived_records": true,
+    "separate_epistemic_scope": true,
+    "require_actual_snapshot": true
+  },
+  "initial_boot": {
+    "source": "https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/channels/stable.json",
+    "allow_unverified_initial_only_with_explicit_consent": true,
+    "block_hash_mismatch": true,
+    "require_full_package_and_config": true,
+    "automatic_update_requires_both_hashes": true
+  },
+  "presentation": {
+    "display_name": "MULTIVERSE LIVING WORLD",
+    "version_label": "V1.0.3",
+    "hide_release_titles": true,
+    "changelog_url": "https://github.com/neshta000-dot/multiverse-living-world-engine/blob/main/CHANGELOG.md"
   }
 }

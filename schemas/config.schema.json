@@ -75,6 +75,22 @@
           "core_lock"
         ]
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "version": {
+            "const": "1.0.3"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "core_lock",
+          "advanced_memory",
+          "initial_boot"
+        ]
+      }
     }
   ]
 }

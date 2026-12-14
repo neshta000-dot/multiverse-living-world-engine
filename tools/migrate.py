@@ -37,3 +37,29 @@ def migrate_corelock(save, *, confirmed=False, backup_confirmed=False):
     out=copy.deepcopy(save)
     out.update(engine_version="1.0.2",schema_version=3,core={"version":"1.0.2","config_sha256":digest,"locked":True},player_settings={k:copy.deepcopy(v) for k,v in save["settings"].items() if k in allowed})
     return out
+
+def migrate_memory(save, *, consent=False, backup_confirmed=False, integrity_verified=False):
+    if not (consent and backup_confirmed and integrity_verified):
+        raise ValueError("Consent, full backup and verified package/config required")
+    if save.get("engine_version")!="1.0.2" or save.get("schema_version")!=3:
+        raise ValueError("Unsupported source")
+    required={"story_id","world","player","scene","npc","timeline","inventory","relations","pending_events","canon_changes","settings","rules","dialogues","deceased_npc","settings_history","update","core","player_settings"}
+    if not required<=save.keys() or "memory" in save:raise ValueError("Incomplete or conflicting snapshot")
+    root=Path(__file__).resolve().parents[1]
+    try:
+        import jsonschema
+        jsonschema.validate(save,json.loads((root/"schemas/save.schema.json").read_text(encoding="utf8")))
+    except ImportError:
+        raise ValueError("Schema validation unavailable")
+    except jsonschema.ValidationError as exc:
+        raise ValueError("Invalid source snapshot") from exc
+    source=save["update"].get("source")
+    if source not in (None,"https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/channels/stable.json"):raise ValueError("Update source conflict")
+    manifest=json.loads((root/"releases/v1.0.3/manifest.json").read_text(encoding="utf8"))
+    for p,h in ((manifest["package"],manifest["sha256"]),(manifest["config"],manifest["config_sha256"])):
+        if hashlib.sha256((root/p).read_bytes()).hexdigest()!=h:raise ValueError("Release integrity mismatch")
+    from memory import new_memory
+    out=copy.deepcopy(save)
+    out.update(engine_version="1.0.3",schema_version=4,core={"version":"1.0.3","config_sha256":manifest["config_sha256"],"locked":True},memory=new_memory(save["core"]))
+    jsonschema.validate(out,json.loads((root/"schemas/save.schema.json").read_text(encoding="utf8")))
+    return out

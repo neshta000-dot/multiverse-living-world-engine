@@ -1,0 +1,13 @@
+{
+  "from_version": "1.0.2",
+  "to_version": "1.0.3",
+  "from_schema": 3,
+  "to_schema": 4,
+  "requires_full_backup": true,
+  "requires_verified_package_and_config": true,
+  "requires_player_consent": true,
+  "retroactive_changes": false,
+  "preserve": "All existing fields except engine_version, schema_version and current core metadata; old core stored in memory.previous_core; create empty indices with pending_reconstruction=true; no invented facts.",
+  "core_config": "releases/v1.0.3/config.json",
+  "core_config_sha256": "7b53b96eab5439be9c2d800314fde85e8433ab3ca8c1a83f3ac7d862a6cff8cd"
+}

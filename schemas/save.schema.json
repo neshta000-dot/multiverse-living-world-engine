@@ -10,7 +10,8 @@
       "enum": [
         1,
         2,
-        3
+        3,
+        4
       ]
     },
     "story_id": {
@@ -99,24 +100,48 @@
       ]
     },
     "core": {
-      "type": "object",
-      "properties": {
-        "version": {
-          "const": "1.0.2"
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": "1.0.2"
+            },
+            "config_sha256": {
+              "const": "fcc3d59c3c30932ddfaa63a4d268b13d7db6effdfdddeb9cb13b30ec69a84ecf"
+            },
+            "locked": {
+              "const": true
+            }
+          },
+          "required": [
+            "version",
+            "config_sha256",
+            "locked"
+          ],
+          "additionalProperties": false
         },
-        "config_sha256": {
-          "const": "fcc3d59c3c30932ddfaa63a4d268b13d7db6effdfdddeb9cb13b30ec69a84ecf"
-        },
-        "locked": {
-          "const": true
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "const": "1.0.3"
+            },
+            "config_sha256": {
+              "const": "7b53b96eab5439be9c2d800314fde85e8433ab3ca8c1a83f3ac7d862a6cff8cd"
+            },
+            "locked": {
+              "const": true
+            }
+          },
+          "required": [
+            "version",
+            "config_sha256",
+            "locked"
+          ],
+          "additionalProperties": false
         }
-      },
-      "required": [
-        "version",
-        "config_sha256",
-        "locked"
-      ],
-      "additionalProperties": false
+      ]
     },
     "player_settings": {
       "type": "object",
@@ -133,6 +158,489 @@
         "reincarnation_preferences": {}
       },
       "additionalProperties": false
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "pending_reconstruction": {
+          "type": "boolean"
+        },
+        "significant_turns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_checkpoint_turn": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "working": {
+          "type": "object"
+        },
+        "recent": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "version",
+              "game_time",
+              "text",
+              "status",
+              "visibility",
+              "refs"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "game_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "confirmed",
+                  "observed",
+                  "reported",
+                  "inferred",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "visibility": {
+                "enum": [
+                  "player",
+                  "hidden"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "archive": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "summary",
+              "records"
+            ],
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "records": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "version",
+                    "game_time",
+                    "text",
+                    "status",
+                    "visibility",
+                    "refs"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "game_time": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": [
+                        "confirmed",
+                        "observed",
+                        "reported",
+                        "inferred",
+                        "unknown",
+                        "contradicted"
+                      ]
+                    },
+                    "visibility": {
+                      "enum": [
+                        "player",
+                        "hidden"
+                      ]
+                    },
+                    "refs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "version",
+              "game_time",
+              "text",
+              "status",
+              "visibility",
+              "refs"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "game_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "confirmed",
+                  "observed",
+                  "reported",
+                  "inferred",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "visibility": {
+                "enum": [
+                  "player",
+                  "hidden"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "npc_memory": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "known_record_ids",
+              "last_interaction",
+              "obligations"
+            ],
+            "properties": {
+              "known_record_ids": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "last_interaction": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "obligations": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "world_memory": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "version",
+              "game_time",
+              "text",
+              "status",
+              "visibility",
+              "refs"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "game_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "confirmed",
+                  "observed",
+                  "reported",
+                  "inferred",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "visibility": {
+                "enum": [
+                  "player",
+                  "hidden"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "hidden_records": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "version",
+              "game_time",
+              "text",
+              "status",
+              "visibility",
+              "refs"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "game_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "confirmed",
+                  "observed",
+                  "reported",
+                  "inferred",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "visibility": {
+                "enum": [
+                  "player",
+                  "hidden"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "open_threads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "version",
+              "game_time",
+              "text",
+              "status",
+              "visibility",
+              "refs"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "version": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "game_time": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "text": {
+                "type": "string"
+              },
+              "status": {
+                "enum": [
+                  "confirmed",
+                  "observed",
+                  "reported",
+                  "inferred",
+                  "unknown",
+                  "contradicted"
+                ]
+              },
+              "visibility": {
+                "enum": [
+                  "player",
+                  "hidden"
+                ]
+              },
+              "refs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "uniqueItems": true
+              }
+            },
+            "additionalProperties": true
+          }
+        },
+        "contradictions": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "gaps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "checkpoints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "turn",
+              "reasons",
+              "complete"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "turn": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "complete": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "previous_core": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": true,
+      "required": [
+        "schema_version",
+        "pending_reconstruction",
+        "significant_turns",
+        "last_checkpoint_turn",
+        "working",
+        "recent",
+        "archive",
+        "facts",
+        "npc_memory",
+        "world_memory",
+        "hidden_records",
+        "open_threads",
+        "contradictions",
+        "gaps",
+        "checkpoints",
+        "previous_core"
+      ]
     }
   },
   "required": [
@@ -183,7 +691,71 @@
           "update",
           "core",
           "player_settings"
-        ]
+        ],
+        "properties": {
+          "core": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "const": "1.0.2"
+              },
+              "config_sha256": {
+                "const": "fcc3d59c3c30932ddfaa63a4d268b13d7db6effdfdddeb9cb13b30ec69a84ecf"
+              },
+              "locked": {
+                "const": true
+              }
+            },
+            "required": [
+              "version",
+              "config_sha256",
+              "locked"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 4
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "update",
+          "core",
+          "player_settings",
+          "memory"
+        ],
+        "properties": {
+          "engine_version": {
+            "const": "1.0.3"
+          },
+          "core": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "const": "1.0.3"
+              },
+              "config_sha256": {
+                "const": "7b53b96eab5439be9c2d800314fde85e8433ab3ca8c1a83f3ac7d862a6cff8cd"
+              },
+              "locked": {
+                "const": true
+              }
+            },
+            "required": [
+              "version",
+              "config_sha256",
+              "locked"
+            ],
+            "additionalProperties": false
+          }
+        }
       }
     }
   ]
