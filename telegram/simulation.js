@@ -1,3 +1,4 @@
+import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
 import {requestAIJson} from './ai-json.js';
@@ -31,6 +32,7 @@ function validate(s){
  for(const e of w.events){
   if(e.effect!==undefined){const f=e.effect;if(e.kind!=='npc'||!f||!npcs.has(f.from)||!npcs.has(f.to)||f.from===f.to||!axes.includes(f.axis)||!int(f.delta,-20,20))fail('Invalid relation effect')}
  }
+ for(const n of w.npcs)validatePsychology(n);
  validateRoutines(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
  if(memoryFor(s).pending_reconstruction||memoryFor(s).contradictions.length)fail('Memory requires reconciliation');
@@ -47,8 +49,8 @@ function npcOptions(n){
  return options;
 }
 export function npcPlan(n,m){
- const options=npcOptions(n);
- return {npcId:n.id,options,preferred:options.includes('withdraw')?'withdraw':options.includes('respond')?'respond':'observe',known:npcContext(m,n.id).map(r=>r.id)};
+ const psychology=psychologicalReaction(n),options=psychology?.options??npcOptions(n);
+ return {npcId:n.id,options,preferred:psychology?.preferred??(options.includes('withdraw')?'withdraw':options.includes('respond')?'respond':'observe'),known:npcContext(m,n.id).map(r=>r.id)};
 }
 // AI may select only from constrained candidates; no raw generated text becomes a fact.
 export async function chooseNpcAction(ai,plan){
@@ -78,7 +80,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  if(src.pending&&input.kind!=='choose')return {state:clone(s),view:publicView(s),changed:false,checkpointDue:[]};
  const next=clone(s),w=next.simulation,m=memoryFor(next);
  const seq=w.turn+1,entries=[],witnesses=new Map(),milestones=[];
- let end=w.minute,move=null,talk=null;
+ let end=w.minute,move=null,talk=null,reactionPlan=null;
  const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
  if(input.kind==='choose'){
   const event=w.events.find(e=>e.id===w.pending),option=event?.options.find(o=>o.id===input.option);
@@ -106,16 +108,16 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  let interrupted=false;
  for(const e of due){
   if(e.kind==='decision'){end=e.due;w.pending=e.id;interrupted=true;milestones.push('decision pending');break}
-  w.minute=e.due;e.done=true;
+  advancePsychology(w,e.due);w.minute=e.due;e.done=true;
   if(e.routine){
    const outcome=applyRoutine(w,e,{playerStationary:!move});
    if(outcome)emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);
    continue;
   }
-  if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];relation[f.axis]=Math.max(-100,Math.min(100,(relation[f.axis]??0)+f.delta));}
+  if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];const old=relation[f.axis]??0;relation[f.axis]=Math.max(-100,Math.min(100,old+f.delta));relationshipExperience(n,f.axis,relation[f.axis]-old);}
   emit(makeRecord('event-'+e.id,e.text,e.visibility,e.kind),e.witnesses);
  }
- w.minute=end;
+ advancePsychology(w,end);w.minute=end;
  if(!interrupted&&move){
   w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));
  }
@@ -124,7 +126,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   talk=null;
  }
  if(!interrupted&&talk){
-  const plan=npcPlan(talk,m),choice=npcChoice===undefined?plan.preferred:npcChoice;
+  const plan=npcPlan(talk,m),choice=npcChoice===undefined?plan.preferred:npcChoice;reactionPlan=plan;
   if(!plan.options.includes(choice))fail('Invalid NPC choice');
   const messages={respond:'NPC выслушал обращение.',withdraw:'NPC прекратил общение.',observe:'NPC наблюдает.',pursue_goal:'NPC занят собственной целью.'};
   emit(makeRecord('turn-'+seq+'-words','Слова игрока: '+input.words,'player','dialogue'),[talk.id]);
@@ -133,7 +135,8 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   const observed=named?talk.name+': '+({respond:'слушает обращение.',withdraw:'прекращает общение.',observe:'наблюдает.',pursue_goal:'продолжает свои дела.'})[choice]:messages[choice];
   emit(makeRecord('turn-'+seq+'-reply',observed+(line?'\n'+line:''),'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
   // No automatic affection: only cautious independent reactions to an actual interaction.
-  if(choice==='withdraw')talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
+  if(choice==='withdraw'&&!talk.psychology)talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
+  talkExperience(talk,choice);
  }
  if(!entries.length||input.kind==='wait'||input.kind==='observe'||interrupted){
   emit(makeRecord('turn-'+seq+'-time',interrupted?'Продвижение времени остановлено перед решением.':'Время продвинулось до '+gameTime(end)+'.','player','time'));
@@ -155,15 +158,14 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const checkpointDue=[...new Set([...milestones,...(mem.significant_turns-mem.last_checkpoint_turn>=12?['12 significant turns']:[])])];
  validate(next);
  // A requested checkpoint is not marked complete; persistence/export must actually create it.
- return {state:next,view:publicView(next),changed:true,checkpointDue};
+ return {state:next,view:publicView(next),changed:true,checkpointDue,reactionPlan};
 }
 // Future coordinator bridge. A dry run validates the action and detects interruption
 // before any model call. The model cannot alter state; only an allowed NPC choice is used.
 export async function coordinateTurn(s,input,ai){
  const dry=simulateTurn(s,input);
  if(!dry.changed||input.kind!=='talk'||!dry.state.memory.recent.some(r=>r.id==='turn-'+dry.state.simulation.turn+'-reply'))return {...dry,aiSource:'not-used'};
- const n=s.simulation.npcs.find(n=>n.id===input.npc);
- const picked=await chooseNpcAction(ai,npcPlan(n,memoryFor(s)));
+ const picked=await chooseNpcAction(ai,dry.reactionPlan);
  return {...simulateTurn(s,input,{npcChoice:picked.choice}),aiSource:picked.source,aiReason:picked.reason};
 }
 // Completely synthetic fixture; never saved to a player row.

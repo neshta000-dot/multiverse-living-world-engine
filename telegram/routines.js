@@ -1,3 +1,4 @@
+import {activityChoice,activityExperience,relationshipExperience,meetingExperience} from './psychology.js';
 // Deterministic daily NPC schedule. Time advances only with an explicit simulated turn.
 const safeId=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,24}$/.test(v)&&!['__proto__','constructor','prototype'].includes(v);
 const minute=v=>Number.isSafeInteger(v)&&v>=0&&v<1440;
@@ -25,7 +26,10 @@ export function validateRoutines(w){
    invariant(d?.kind==='depart'&&d.arrival===r.id&&r.requires===undefined);
   }
   if(r.kind==='activity'){
-   invariant(places.has(r.location)&&typeof r.activity==='string'&&r.activity.trim().length>0&&r.activity.length<=100&&npcs.get(r.npc).goals.includes(r.goal));
+   const n=npcs.get(r.npc),valid=c=>c&&typeof c.activity==='string'&&c.activity.trim().length>0&&c.activity.length<=100&&n.goals.includes(c.goal);
+   invariant(places.has(r.location)&&valid(r));
+   if(r.alternatives!==undefined)invariant(n.psychology&&Array.isArray(r.alternatives)&&r.alternatives.length<=8&&r.alternatives.every(c=>valid(c)&&Object.keys(c).length===2)&&new Set([r.goal,...r.alternatives.map(c=>c.goal)]).size===r.alternatives.length+1&&[r,...r.alternatives].every(c=>n.psychology.goals.some(g=>g.id===c.goal)));
+   if(n.psychology)invariant(n.psychology.goals.some(g=>g.id===r.goal));
   }
   if(r.kind==='meet'){
    invariant(places.has(r.location)&&npcs.has(r.other)&&r.npc!==r.other&&axes.includes(r.axis)&&Number.isInteger(r.delta)&&Math.abs(r.delta)<=10);
@@ -85,16 +89,19 @@ export function applyRoutine(w,e,{playerStationary}){
  }
  if(npc.transit||npc.location!==r.location)return skip();
  if(r.kind==='activity'){
-  npc.activity=r.activity;
+  const chosen=activityChoice(npc,[r,...(r.alternatives||[])]);if(!chosen)return skip();
+  npc.activity=chosen.activity;
   npc.goalProgress??={};
-  const old=Object.hasOwn(npc.goalProgress,r.goal)?npc.goalProgress[r.goal]:0;
-  Object.defineProperty(npc.goalProgress,r.goal,{value:Math.min(100,old+1),enumerable:true,writable:true,configurable:true});
-  return finish(name(npc)+': '+r.activity+'.',npc.location,[npc.id]);
+  const old=Object.hasOwn(npc.goalProgress,chosen.goal)?npc.goalProgress[chosen.goal]:0;
+  Object.defineProperty(npc.goalProgress,chosen.goal,{value:Math.min(100,old+1),enumerable:true,writable:true,configurable:true});
+  activityExperience(npc,chosen.goal);
+  return finish(name(npc)+': '+chosen.activity+'.',npc.location,[npc.id]);
  }
  const other=w.npcs.find(n=>n.id===r.other);
  if(other.transit||other.location!==npc.location)return skip();
  npc.connections??={};npc.connections[other.id]??={};
  const relation=npc.connections[other.id];
- relation[r.axis]=Math.max(-100,Math.min(100,(relation[r.axis]??0)+r.delta));
+ const old=relation[r.axis]??0;relation[r.axis]=Math.max(-100,Math.min(100,old+r.delta));
+ relationshipExperience(npc,r.axis,relation[r.axis]-old);meetingExperience(npc);meetingExperience(other);
  return finish(name(npc)+' и '+name(other)+' встретились.',npc.location,[npc.id,other.id]);
 }

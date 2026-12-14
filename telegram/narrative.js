@@ -1,5 +1,5 @@
 // Test-only narrative bridge. The real Telegram player state never enters this module.
-import {diagnosticFixture,simulateTurn,npcPlan} from './simulation.js';
+import {diagnosticFixture,simulateTurn} from './simulation.js';
 import {memoryFor,records,publicMemory} from './memory.js';
 import {NPC_LINES} from './dialogue.js';
 import {requestAIJson} from './ai-json.js';
@@ -32,7 +32,7 @@ async function narrativeTurn(state,input,ai){
  let result=dry,source='not-used',reason;
  if(dry.changed&&input.kind==='talk'&&records(dry.view.memory).some(r=>r.id==='turn-'+dry.state.simulation.turn+'-reply')){
   const npc=state.simulation.npcs.find(n=>n.id===input.npc);
-  const plan=npcPlan(npc,memoryFor(state));
+  const plan=dry.reactionPlan;
   const candidates=plan.options.flatMap(action=>NPC_LINES[action].map((line,variant)=>({id:action+':'+variant,action,variant,line})));
   const allowed=candidates.map(c=>c.id);
   let chosen=candidates.find(c=>c.action===plan.preferred);

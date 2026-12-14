@@ -125,3 +125,18 @@ decision stops the schedule as well as the player clock. The fixed diagnostics
 never write player rows or call AI. This is a small authored-schedule model,
 not a complete autonomous city/world or unbounded schedule engine; past events
 are retained with a 2048-event cap until a checkpoint/compaction design exists.
+
+NPC psychology prototype: optional per-NPC private fatigue, social need,
+stress and three character traits drive ranked authored work/rest/social
+goals and permitted dialogue reactions. Time passes only on explicit
+simulation intervals; an authored activity opportunity can select an
+available alternative without inventing a new location or action.
+An actual meeting relieves social need; directional relationship changes
+adjust caution and stress using the applied (clamped) delta. Other NPCs do
+not inherit that relationship change. No numerical psychological scores
+or private goal IDs appear in public views. The AI selector receives the
+permitted choices at the actual simulated interaction time, not stale
+pre-turn choices. The fixed diagnostic requires no AI and never writes
+player state. This is a bounded numerical prototype, not a full model of
+personality, biographical memories, open-ended planning or romantic
+dynamics. Live story activation remains disconnected.

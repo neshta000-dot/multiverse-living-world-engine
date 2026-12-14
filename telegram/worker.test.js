@@ -485,3 +485,45 @@ test('Telegram living diagnostics never persists synthetic simulation or touches
   assert.match(last().text,/История не запущена/);assert.deepEqual(state(),original);
  }finally{DB.sql.close()}
 });
+test('NPC psychology: goal competition, experience, clock splitting and private knowledge',async()=>{
+ const {psychologyFixture,psychologyDiagnostics}=await import('./psychology-diagnostics.js');
+ const {simulateTurn,coordinateTurn}=await import('./simulation.js');
+ const {refreshGoal}=await import('./psychology.js');
+ assert.ok(Object.values(psychologyDiagnostics().checks).every(Boolean));
+ const invalid=psychologyFixture();invalid.simulation.npcs[0].psychology.fatigue=1001;
+ assert.throws(()=>simulateTurn(invalid,{kind:'menu'}),/psychology/);
+ const stale=psychologyFixture();stale.simulation.npcs[0].psychology.activeGoal='craft';
+ assert.throws(()=>simulateTurn(stale,{kind:'menu'}),/psychology/);
+ const bad=psychologyFixture();bad.simulation.routines.find(r=>r.id==='work').alternatives[0].goal='unknown';
+ assert.throws(()=>simulateTurn(bad,{kind:'menu'}),/routine/);
+ // At minute one fatigue crosses the threshold; AI must see actual turn-time candidates,
+ // not the previous state. Invalid model choices fall back to the preferred action.
+ const s=psychologyFixture();const n=s.simulation.npcs[0];n.psychology.fatigue=699;refreshGoal(n);
+ let seen;const result=await coordinateTurn(s,{kind:'talk',npc:'n1',words:'test'},{run:async(_model,opts)=>{
+  seen=JSON.parse(opts.messages[1].content);return {response:{choice:'respond'}};
+ }});
+ assert.deepEqual(seen.options,['observe','withdraw','pursue_goal']);assert.equal(seen.preferred,'pursue_goal');
+ assert.equal(result.aiSource,'fallback');assert.equal(result.reactionPlan.preferred,'pursue_goal');
+ assert.equal(result.state.simulation.npcs[0].psychology.fatigue,700);
+ assert.equal(s.simulation.npcs[0].psychology.fatigue,699);
+});
+test('Telegram psychology diagnostic only uses synthetic NPCs and does not persist player state',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_psychology'));
+  assert.match(last().text,/✅ Выбор занятия и смена приоритета целей/);
+  assert.equal((last().text.match(/✅/g)||[]).length,9);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|activeGoal|fatigue/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);assert.deepEqual(state(),original);
+ }finally{DB.sql.close()}
+});
