@@ -1,6 +1,6 @@
 const HOST = 'multiverse-living-world.sulimps5.workers.dev';
 const VERSION = 'V1.0.4';
-const MODEL = '@cf/meta/llama-3.1-8b-instruct';
+const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const OPTIONS = [
  ['✨ Новая реинкарнация','new'],
  ['🌐 Каталог миров','catalog'],
@@ -69,7 +69,7 @@ export default {
    if(typeof secret!=='string'||!await matches(secret,env.SETUP_SECRET))return plain('Доступ запрещён.',403);
    let db='Не проверена',ai='Не проверен',tg='Ошибка подключения';
    try{const result=await env.DB.prepare('SELECT 1 AS ok').first();db=result?.ok===1?'OK':'Ошибка'}catch{db='Ошибка'}
-   try{const result=await env.AI.run(MODEL,{prompt:'Reply with the word OK only.',max_tokens:12});ai=result?'OK':'Ошибка'}catch{ai='Ошибка или недоступен лимит'}
+   try{const result=await env.AI.run(MODEL,{prompt:'Reply with the word OK only.',max_tokens:12});ai=typeof result?.response==='string'&&result.response.trim()?'OK':'Ошибка: пустой ответ модели'}catch(error){const message=String(error?.message||'');const code=message.match(/\b(3036|3040|5028|5035|[45]\d{3})\b/)?.[1];ai='Ошибка Workers AI'+(code?' (код '+code+')':' — проверьте доступность модели и лимит')}
    try{
     const bot=await telegram(env,'getMe',{});
     if(bot.username?.toLowerCase()!=='multiverselivingworldbot')return plain('Токен относится к другому боту.',409);
