@@ -1,3 +1,4 @@
+import {parseDevelopment} from './progression.js';
 import {permittedActions,canRecover} from './combat.js';
 // Dynamic narrative prototype, restricted to an isolated artificial fixture.
 // Free input is parsed conservatively; AI prose is a non-canonical preview.
@@ -30,6 +31,7 @@ export function parseFreeAction(state,raw){
   if(rest)return Number(rest[1])>=1&&Number(rest[1])<=1440&&canRecover(w,'rest')?{kind:'recover',mode:'rest',minutes:Number(rest[1])}:clarify('Уточни безопасное место и длительность отдыха.');
   if(t==='использую ресурс восстановления')return canRecover(w,'care')?{kind:'recover',mode:'care',minutes:5}:clarify('Восстановление недоступно.');
  }
+ const development=parseDevelopment(w,t);if(development)return development;
  if(['осматриваюсь','осматриваюсь вокруг','оглядываюсь','смотрю вокруг','осмотреться'].includes(t))return {kind:'observe'};
  const wait=/^(?:жду|подожду|ожидаю|подождать)\s+(\d{1,4})\s+(минут[уы]?|мин|час(?:а|ов)?|ч)$/.exec(t);
  if(wait){

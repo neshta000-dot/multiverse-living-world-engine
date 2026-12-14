@@ -617,3 +617,43 @@ test('Telegram combat diagnostic never uses live player state, AI or persistence
   assert.match(last().text,/История не запущена/);assert.equal(calls,0);assert.deepEqual(state(),original);
  }finally{DB.sql.close()}
 });
+
+test('Development: authored practice, learning, awakening, bounded forms, interruptions and memory',async()=>{
+ const {developmentFixture,developmentDiagnostics}=await import('./progression-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const {parseFreeAction}=await import('./dynamic.js');
+ assert.ok(Object.values(developmentDiagnostics().checks).every(Boolean));
+ const s=developmentFixture(),before=JSON.stringify(s);
+ assert.throws(()=>simulateTurn(s,{kind:'develop',mode:'awaken',id:'missing'}),/Invalid development/);
+ assert.throws(()=>simulateTurn(s,{kind:'develop',mode:'equip',id:'spark'}),/Invalid development/);
+ const wrong=developmentFixture();wrong.simulation.combat.rules.maxEnergyPower=20;
+ const trained=simulateTurn(wrong,{kind:'develop',mode:'practice',id:'strength'});
+ assert.throws(()=>simulateTurn(trained.state,{kind:'develop',mode:'study',id:'spark'}),/Invalid development/);
+ const malformed=developmentFixture();malformed.simulation.combat.player.power=100;
+ assert.throws(()=>simulateTurn(malformed,{kind:'menu'}),/Invalid development/);
+ const active=developmentFixture();active.simulation.combat.status='active';
+ assert.throws(()=>simulateTurn(active,{kind:'develop',mode:'practice',id:'strength'}),/Combat requires/);
+ const exhausted=developmentFixture();exhausted.simulation.combat.player.stamina=0;
+ assert.equal(parseFreeAction(exhausted,'Тренирую силу').kind,'clarify');
+ assert.equal(JSON.stringify(s),before);
+});
+test('Telegram development diagnostic leaves actual player data untouched',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_development'));
+  assert.equal((last().text.match(/✅/g)||[]).length,13);
+  assert.match(last().text,/✅ Пробуждение скрытой способности/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|PRIVATE_SYNTHETIC_GIFT/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);
+  assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
+ }finally{DB.sql.close()}
+});
