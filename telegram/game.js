@@ -1,4 +1,5 @@
 // Telegram onboarding and persistent player drafts. No narrative generation in this stage.
+import bundledStable from './stable-bundle.js';
 export const VERSION='V1.0.4';
 const REPO='https://github.com/neshta000-dot/multiverse-living-world-engine';
 const RAW='https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/';
@@ -25,6 +26,7 @@ const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSIO
 async function hexHash(buf){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)),b=>b.toString(16).padStart(2,'0')).join('')}
 const SOURCE_FILES={'channels/stable.json':'манифест Stable','releases/v1.0.4/engine.md':'правила','releases/v1.0.4/config.json':'конфигурация'};
 class SourceError extends Error {}
+class UnavailableError extends SourceError {}
 async function readRemote(path){
  if(!Object.hasOwn(SOURCE_FILES,path))throw new SourceError('неразрешённый файл');
  const errors=[];
@@ -42,20 +44,40 @@ async function readRemote(path){
    errors.push(name+(controller.signal.aborted?' тайм-аут':' ошибка соединения'));
   }finally{clearTimeout(timer);}
  }
- throw new SourceError(SOURCE_FILES[path]+': '+errors.join('; '));
+ throw new UnavailableError(SOURCE_FILES[path]+': '+errors.join('; '));
+}
+const manifestValid=m=>m.engine_id==='multiverse-living-world-engine'&&m.channel==='stable'&&/^\d+\.\d+\.\d+$/.test(m.version);
+const installedManifestValid=m=>manifestValid(m)&&m.version==='1.0.4'&&m.package==='releases/v1.0.4/engine.md'&&m.config==='releases/v1.0.4/config.json'&&m.sha256===ENGINE_HASH&&m.config_sha256===CONFIG_HASH&&m.core_lock===true;
+async function verifyBytes(rules,config){
+ if(await hexHash(rules)!==ENGINE_HASH||await hexHash(config)!==CONFIG_HASH)return 'Ошибка целостности пакета. Версия не изменена.';
+ const cfg=JSON.parse(new TextDecoder().decode(config));
+ if(cfg.modules.length!==9||cfg.modules.reduce((n,x)=>n+Object.keys(x.parameters).length,0)!==160)return 'Конфликт конфигурации. Версия не изменена.';
+ return null;
+}
+const unpack=(bundle,key)=>Uint8Array.from(atob(bundle[key]),c=>c.charCodeAt(0));
+const unpackJSON=(bundle,key)=>JSON.parse(new TextDecoder().decode(unpack(bundle,key)));
+export async function installedStableStatus(bundle=bundledStable){
+ try{
+  const m=unpackJSON(bundle,'manifest'), c=unpackJSON(bundle,'channel');
+  if(!installedManifestValid(m)||!manifestValid(c)||(c.version===VERSION.slice(1)&&!installedManifestValid(c)))return 'Конфликт встроенного манифеста. Версия не изменена.';
+  const error=await verifyBytes(unpack(bundle,'rules'),unpack(bundle,'config'));if(error)return error;
+  const newer=c.version!==VERSION.slice(1)?'\nНа момент сборки в Stable: V'+c.version+'. Переход требует поддержки адаптера.':'';
+  return VERSION+' · Stable — целостность установленного пакета проверена.'+newer+'\nПроверка более новых версий через GitHub сейчас недоступна.';
+ }catch{return 'Не удалось проверить встроенный пакет. Версия не изменена.';}
 }
 export async function stableStatus(){
  try{
   const m=JSON.parse(new TextDecoder().decode(await readRemote('channels/stable.json')));
-  if(m.engine_id!=='multiverse-living-world-engine'||m.channel!=='stable'||!/^\d+\.\d+\.\d+$/.test(m.version))return 'Манифест Stable не прошёл проверку. Версия не изменена.';
+  if(!manifestValid(m))return 'Манифест Stable не прошёл проверку. Версия не изменена.';
   if(m.version!=='1.0.4')return 'Stable: V'+m.version+'. Переход пока не поддержан Telegram-адаптером. Текущая версия сохранена.';
-  if(m.package!=='releases/v1.0.4/engine.md'||m.config!=='releases/v1.0.4/config.json'||m.sha256!==ENGINE_HASH||m.config_sha256!==CONFIG_HASH||m.core_lock!==true)return 'Конфликт манифеста. Версия не изменена.';
+  if(!installedManifestValid(m))return 'Конфликт манифеста. Версия не изменена.';
   const [rules,config]=await Promise.all([readRemote(m.package),readRemote(m.config)]);
-  if(await hexHash(rules)!==ENGINE_HASH||await hexHash(config)!==CONFIG_HASH)return 'Ошибка целостности пакета. Версия не изменена.';
-  const cfg=JSON.parse(new TextDecoder().decode(config));
-  if(cfg.modules.length!==9||cfg.modules.reduce((n,x)=>n+Object.keys(x.parameters).length,0)!==160)return 'Конфликт конфигурации. Версия не изменена.';
+  const error=await verifyBytes(rules,config);if(error)return error;
   return 'V1.0.4 · Stable — актуальная версия, целостность проверена.';
- }catch(e){return e instanceof SourceError?'GitHub недоступен ('+e.message+'). Сохраняется V1.0.4.':'Не удалось обработать файлы Stable. Сохраняется V1.0.4.';}
+ }catch(e){
+  if(e instanceof UnavailableError)return installedStableStatus();
+  return e instanceof SourceError?'Не удалось безопасно прочитать Stable. Версия не изменена.':'Не удалось обработать файлы Stable. Сохраняется V1.0.4.';
+ }
 }
 const header=(title)=>'🌌 MULTIVERSE LIVING WORLD\n'+VERSION+'\n━━━━━━━━━━━━━━━━━━━━━━\n'+title+'\n\n';
 const clean=(s)=>String(s??'').trim();
@@ -140,7 +162,7 @@ export async function onGameUpdate(env,update,telegram){
  if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'profile','/save':'save','/quicksave':'save','/checkpoint':'save','/backup':'save','/export':'export','/memory':'memory','/update':'update','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
  if(a==='menu'||a==='continue'){
   if(s.sourceConsent){const result=await stableStatus();if(result!==s.lastUpdate){if(!await change({...s,lastUpdate:result,screen:'menu'}))return;}else if(s.screen!=='menu'&&!await change({...s,screen:'menu'}))return;
-   if(!result.includes('актуальная версия'))await display(result);
+   if(!result.includes('актуальная версия')&&!result.includes('целостность установленного пакета проверена'))await display(result);
   }else if(s.screen!=='menu'&&!await change({...s,screen:'menu'}))return;
   if(a==='continue')await display('Нет активной истории. Анкета доступна через «Новая реинкарнация».');
   return menu();

@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import worker from './worker.js';
-import { stableStatus } from './game.js';
+import { stableStatus, installedStableStatus } from './game.js';
+import bundledStable from './stable-bundle.js';
 import fs from 'node:fs';
 
 function d1(){
@@ -75,7 +76,7 @@ test('secure setup; consent, profile, snapshots, isolation, deletion, and no aut
 test('Stable rejects unavailable or unsupported releases; never applies unknown version',async()=>{
  const old=globalThis.fetch;
  try{
-  globalThis.fetch=async()=>{throw Error('offline')};assert.match(await stableStatus(),/недоступен/);
+  globalThis.fetch=async()=>{throw Error('offline')};assert.match(await stableStatus(),/целостность установленного пакета проверена/);
   globalThis.fetch=async()=>Response.json({engine_id:'multiverse-living-world-engine',channel:'stable',version:'1.0.5'});assert.match(await stableStatus(),/не поддержан/);
   globalThis.fetch=async()=>Response.json({engine_id:'multiverse-living-world-engine',channel:'stable',version:'1.0.4'});assert.match(await stableStatus(),/Конфликт/);
  }finally{globalThis.fetch=old}
@@ -113,8 +114,24 @@ test('Stable falls back to the same public GitHub repo without credentials and r
   assert.match(await stableStatus(),/целостность проверена/);
   assert.equal(calls,3);
   globalThis.fetch=async(url)=>new Response('',{status:url.includes('raw.githubusercontent.com')?404:403});
-  assert.match(await stableStatus(),/манифест Stable: Raw HTTP 404; API HTTP 403/);
+  assert.match(await stableStatus(),/Проверка более новых версий через GitHub сейчас недоступна/);
   globalThis.fetch=async()=>new Response('not json');
   assert.match(await stableStatus(),/Не удалось обработать файлы Stable/);
+ }finally{globalThis.fetch=old}
+});
+
+test('bundled Stable independently verifies installed bytes without claiming current remote version',async()=>{
+ const old=globalThis.fetch;
+ globalThis.fetch=async()=>{throw Error('not available')};
+ try{
+  const result=await stableStatus();
+  assert.match(result,/целостность установленного пакета проверена/);
+  assert.match(result,/Проверка более новых версий через GitHub сейчас недоступна/);
+  assert.doesNotMatch(result,/актуальная версия/);
+  const tamper={...bundledStable,rules:Buffer.from('tampered').toString('base64')};
+  assert.match(await installedStableStatus(tamper),/Ошибка целостности/);
+  const manifest=JSON.parse(Buffer.from(bundledStable.manifest,'base64'));
+  manifest.core_lock=false;
+  assert.match(await installedStableStatus({...bundledStable,manifest:Buffer.from(JSON.stringify(manifest)).toString('base64')}),/Конфликт встроенного манифеста/);
  }finally{globalThis.fetch=old}
 });

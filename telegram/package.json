@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "test": "node --test worker.test.js",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "pretest": "node build-stable.js",
+    "predeploy": "node build-stable.js"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

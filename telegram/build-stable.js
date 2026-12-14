@@ -1,0 +1,24 @@
+// Build only from the checked-out GitHub repository, never player-provided data.
+import {readFileSync,writeFileSync} from 'node:fs';
+import {resolve,dirname} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
+const dir=dirname(fileURLToPath(import.meta.url));
+const root=process.env.MLW_RELEASE_ROOT?resolve(process.env.MLW_RELEASE_ROOT):resolve(dir,'..');
+const load=path=>readFileSync(resolve(root,path));
+const check=(condition,msg)=>{if(!condition)throw Error(msg)};
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const manifest=load('releases/v1.0.4/manifest.json');
+const channel=load('channels/stable.json');
+const m=JSON.parse(manifest), c=JSON.parse(channel);
+const rules=load('releases/v1.0.4/engine.md'), config=load('releases/v1.0.4/config.json');
+const cfg=JSON.parse(config);
+check(m.engine_id==='multiverse-living-world-engine'&&m.channel==='stable'&&m.version==='1.0.4'&&m.core_lock===true,'Unexpected installed manifest');
+check(m.package==='releases/v1.0.4/engine.md'&&m.config==='releases/v1.0.4/config.json','Unexpected release paths');
+check(hash(rules)===m.sha256&&hash(config)===m.config_sha256,'Stable bundle integrity check failed');
+check(cfg.modules.length===9&&cfg.modules.reduce((n,x)=>n+Object.keys(x.parameters).length,0)===160,'Unexpected locked configuration');
+check(c.engine_id===m.engine_id&&c.channel==='stable'&&/^\d+\.\d+\.\d+$/.test(c.version),'Unexpected Stable channel');
+if(c.version===m.version)check(c.sha256===m.sha256&&c.config_sha256===m.config_sha256&&c.package===m.package&&c.config===m.config&&c.core_lock===true,'Channel/release conflict');
+const payload=Object.fromEntries(Object.entries({manifest,channel,rules,config}).map(([k,v])=>[k,v.toString('base64')]));
+writeFileSync(resolve(dir,'stable-bundle.js'),'// Generated from the checked-out repository by build-stable.js.\nexport default '+JSON.stringify(payload)+';\n');
+console.log('Verified and embedded Stable v1.0.4');
