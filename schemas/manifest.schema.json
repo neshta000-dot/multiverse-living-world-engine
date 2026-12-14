@@ -60,6 +60,16 @@
     },
     "changelog": {
       "type": "string"
+    },
+    "core_lock": {
+      "type": "boolean"
+    },
+    "config": {
+      "type": "string"
+    },
+    "config_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
     }
   },
   "required": [
@@ -81,5 +91,34 @@
     "migration",
     "changelog"
   ],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "version": {
+            "const": "1.0.2"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "core_lock",
+          "config",
+          "config_sha256"
+        ],
+        "properties": {
+          "core_lock": {
+            "const": true
+          },
+          "automatic_update_allowed": {
+            "const": false
+          },
+          "update_type": {
+            "const": "MAJOR"
+          }
+        }
+      }
+    }
+  ]
 }

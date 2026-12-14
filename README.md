@@ -1,4 +1,4 @@
-# MULTIVERSE LIVING WORLD ENGINE V1.0.1
+# MULTIVERSE LIVING WORLD ENGINE V1.0.2
 Повествовательный движок для ChatGPT. Девять модулей, 160 параметров, 48 команд. Это не сервер или исполняемый игровой движок.
 
 ## Игроку
@@ -12,7 +12,7 @@
    python3 -m unittest discover -s tests -v
    git init -b main
    git add .
-   git commit -m "Initial stable release V1.0.1"
+   git commit -m "Initial stable release V1.0.2"
    git remote add origin https://github.com/OWNER/multiverse-living-world-engine.git
    git push -u origin main
    git tag v1.0.1
@@ -26,3 +26,7 @@
 
 ## Технические трактовки
 Резервные пакеты хранятся на GitHub, других источников обновления нет. Последовательный номер и категория обновления независимы. Автоматический режим — предварительное согласие лишь на совместимые PATCH/MINOR. Проверка при меню является исключением к частоте «только при возобновлении». Версия 1.0.0 в архиве реконструирована из утверждённых правил, а не скачана из ранее опубликованного выпуска.
+
+## CORE LOCK
+Стандарт одинаков для всех официальных экземпляров V1.0.2. /settings — личные настройки и чтение ядра. Обновление с V1.0.1 — MAJOR, только с подтверждением, полным резервным снимком и проверкой миграции. GitHub: https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/channels/stable.json
+Обычный чат не предоставляет технической гарантии защиты от изменения локальных инструкций.

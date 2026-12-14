@@ -11,3 +11,29 @@ def migrate(save):
     out = copy.deepcopy(save)
     out.update(engine_version="1.0.1",schema_version=2,update={"channel":"stable","mode":"auto","source":None,"consent":False,"last_check":None})
     return out
+
+from pathlib import Path
+import json, hashlib
+
+def migrate_corelock(save, *, confirmed=False, backup_confirmed=False):
+    if not confirmed or not backup_confirmed:
+        raise ValueError("Explicit confirmation and full backup required")
+    if save.get("engine_version") != "1.0.1" or save.get("schema_version") != 2:
+        raise ValueError("Unsupported source")
+    required={"story_id","world","player","scene","npc","timeline","inventory","relations","pending_events","canon_changes","settings","rules","dialogues","deceased_npc","settings_history","update"}
+    if not required <= save.keys() or not isinstance(save["settings"],dict) or not isinstance(save["rules"],dict):
+        raise ValueError("Incomplete snapshot")
+    if {"core","player_settings"} & save.keys():
+        raise ValueError("Reserved fields require review")
+    if save["update"].get("channel") != "stable" or save["update"].get("source") not in (None,"https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/channels/stable.json"):
+        raise ValueError("Update source conflict requires review")
+    root=Path(__file__).resolve().parents[1]
+    conf_path=root/"releases/v1.0.2/config.json"
+    manifest=json.loads((root/"releases/v1.0.2/manifest.json").read_text(encoding="utf8"))
+    digest=hashlib.sha256(conf_path.read_bytes()).hexdigest()
+    if digest!=manifest["config_sha256"]:raise ValueError("Configuration integrity failure")
+    config=json.loads(conf_path.read_text(encoding="utf8"))
+    allowed=config["core_lock"]["player_setting_keys"]
+    out=copy.deepcopy(save)
+    out.update(engine_version="1.0.2",schema_version=3,core={"version":"1.0.2","config_sha256":digest,"locked":True},player_settings={k:copy.deepcopy(v) for k,v in save["settings"].items() if k in allowed})
+    return out

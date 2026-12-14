@@ -9,7 +9,8 @@
     "schema_version": {
       "enum": [
         1,
-        2
+        2,
+        3
       ]
     },
     "story_id": {
@@ -96,6 +97,42 @@
         "consent",
         "last_check"
       ]
+    },
+    "core": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "1.0.2"
+        },
+        "config_sha256": {
+          "const": "fcc3d59c3c30932ddfaa63a4d268b13d7db6effdfdddeb9cb13b30ec69a84ecf"
+        },
+        "locked": {
+          "const": true
+        }
+      },
+      "required": [
+        "version",
+        "config_sha256",
+        "locked"
+      ],
+      "additionalProperties": false
+    },
+    "player_settings": {
+      "type": "object",
+      "properties": {
+        "language": {},
+        "style": {},
+        "answer_length": {},
+        "content_limits": {},
+        "genre": {},
+        "atmosphere": {},
+        "illustrations": {},
+        "notification_preferences": {},
+        "interface_preferences": {},
+        "reincarnation_preferences": {}
+      },
+      "additionalProperties": false
     }
   },
   "required": [
@@ -130,6 +167,22 @@
       "then": {
         "required": [
           "update"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 3
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "update",
+          "core",
+          "player_settings"
         ]
       }
     }

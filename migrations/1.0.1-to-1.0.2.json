@@ -1,0 +1,24 @@
+{
+  "from_version": "1.0.1",
+  "to_version": "1.0.2",
+  "from_schema": 2,
+  "to_schema": 3,
+  "requires_full_backup": true,
+  "requires_explicit_confirmation": true,
+  "retroactive_changes": false,
+  "preserve": "All previous fields except engine_version/schema_version; old settings and rules are historical data; new player_settings only accepted keys, unknown settings retained for review. Never transmit save.",
+  "player_setting_keys": [
+    "language",
+    "style",
+    "answer_length",
+    "content_limits",
+    "genre",
+    "atmosphere",
+    "illustrations",
+    "notification_preferences",
+    "interface_preferences",
+    "reincarnation_preferences"
+  ],
+  "core_config": "releases/v1.0.2/config.json",
+  "core_config_sha256": "fcc3d59c3c30932ddfaa63a4d268b13d7db6effdfdddeb9cb13b30ec69a84ecf"
+}

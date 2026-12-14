@@ -38,6 +38,21 @@
         ],
         "additionalProperties": true
       }
+    },
+    "core_lock": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "const": true
+        },
+        "stable_source": {
+          "const": "https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/channels/stable.json"
+        }
+      },
+      "required": [
+        "enabled",
+        "stable_source"
+      ]
     }
   },
   "required": [
@@ -45,5 +60,21 @@
     "version",
     "modules"
   ],
-  "additionalProperties": true
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "version": {
+            "const": "1.0.2"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "core_lock"
+        ]
+      }
+    }
+  ]
 }
