@@ -1,0 +1,165 @@
+// Internal turn coordinator. No production route creates active stories or invokes it on player data.
+import {newMemory,memoryFor,records,recordTurn,setNpcKnowledge,npcContext,publicMemory} from './memory.js';
+const clone=x=>structuredClone(x);
+const int=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
+const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,60}$/.test(x)&&!['__proto__','constructor','prototype'].includes(x);
+const str=x=>typeof x==='string'&&x.trim()&&x.length<=1000;
+const fail=msg=>{throw Error(msg)};
+const axes=['trust','respect','sympathy','attachment','jealousy','fear','suspicion','dislike','closeness','loyalty'];
+export function gameTime(minutes){
+ if(!int(minutes,0,Number.MAX_SAFE_INTEGER))fail('Invalid clock');
+ return 'День '+(Math.floor(minutes/1440)+1)+' '+String(Math.floor(minutes%1440/60)).padStart(2,'0')+':'+String(minutes%60).padStart(2,'0');
+}
+function validate(s){
+ if(s?.storyStatus!=='active'||!id(s.story_id)||!s.confirmed||!s.consentAt)fail('Story is not active');
+ const w=s.simulation;
+ if(!w||w.schema!==1||!int(w.minute,0,10000000)||!id(w.location)||!Array.isArray(w.locations)||!Array.isArray(w.routes)||!Array.isArray(w.events)||!Array.isArray(w.npcs)||!int(w.turn,0,1000000))fail('Invalid simulation');
+ const locations=new Set(w.locations.map(x=>x.id)),npcs=new Set(w.npcs.map(x=>x.id));
+ if(locations.size!==w.locations.length||npcs.size!==w.npcs.length||!locations.has(w.location)||w.locations.some(x=>!id(x.id)||!str(x.name)))fail('Invalid locations');
+ if(w.routes.some(r=>!locations.has(r.from)||!locations.has(r.to)||!int(r.minutes,1,1440)))fail('Invalid routes');
+ const validAxes=r=>r&&typeof r==='object'&&!Array.isArray(r)&&Object.keys(r).every(k=>axes.includes(k)&&int(r[k],-100,100));
+ for(const n of w.npcs){
+  if(!id(n.id)||!locations.has(n.location)||!['reserved','outgoing','neutral'].includes(n.temperament)||!Array.isArray(n.goals)||n.goals.some(g=>!str(g))||!validAxes(n.relations)||Object.entries(n.connections||{}).some(([target,r])=>!npcs.has(target)||target===n.id||!validAxes(r)))fail('Invalid NPC');
+ }
+ if(new Set(w.events.map(e=>e.id)).size!==w.events.length)fail('Duplicate event');
+ for(const e of w.events){
+  if(!id(e.id)||!int(e.due,0,10000000)||!str(e.text)||!['player','hidden'].includes(e.visibility)||!['world','npc','decision'].includes(e.kind)||typeof e.done!=='boolean'||!Array.isArray(e.witnesses)||e.witnesses.some(n=>!npcs.has(n))||(!e.done&&e.due<w.minute)||e.kind==='decision'&&(e.visibility!=='player'||!Array.isArray(e.options)||e.options.length<2||new Set(e.options.map(o=>o.id)).size!==e.options.length||e.options.some(o=>!id(o.id)||!str(o.text))))fail('Invalid pending event');
+ }
+ for(const e of w.events){
+  if(e.effect!==undefined){const f=e.effect;if(e.kind!=='npc'||!f||!npcs.has(f.from)||!npcs.has(f.to)||f.from===f.to||!axes.includes(f.axis)||!int(f.delta,-20,20))fail('Invalid relation effect')}
+ }
+ if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
+ if(memoryFor(s).pending_reconstruction||memoryFor(s).contradictions.length)fail('Memory requires reconciliation');
+ if(memoryFor(s).working.phase==='active'&&memoryFor(s).working.game_time!==gameTime(w.minute))fail('Clock-memory conflict');
+ return w;
+}
+function npcOptions(n){
+ // Goal-directed candidates, not fabricated player words or feelings.
+ const options=['observe'];
+ if(n.goals.length)options.push('pursue_goal');
+ if(n.temperament==='outgoing'||(n.relations.trust??0)>20)options.push('respond');
+ else if(n.temperament==='reserved'||(n.relations.suspicion??0)>20)options.push('withdraw');
+ else options.push('respond');
+ return options;
+}
+export function npcPlan(n,m){
+ const options=npcOptions(n);
+ return {npcId:n.id,options,preferred:options.includes('withdraw')?'withdraw':options.includes('respond')?'respond':'observe',known:npcContext(m,n.id).map(r=>r.id)};
+}
+// AI may select only from constrained candidates; no raw generated text becomes a fact.
+export async function chooseNpcAction(ai,plan){
+ if(!Array.isArray(plan.options)||!plan.options.includes(plan.preferred))fail('Invalid plan');
+ if(!ai?.run)return {choice:plan.preferred,source:'fallback'};
+ try{
+  const r=await ai.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast',{prompt:'Select one fictional NPC action code from this JSON list: '+JSON.stringify(plan.options)+'. Preferred default: '+plan.preferred+'. Output only JSON {"choice":"code"}. Do not write story or other fields.',max_tokens:40});
+  const o=JSON.parse(r.response);
+  if(!o||Object.keys(o).length!==1||!plan.options.includes(o.choice))fail('Invalid AI selection');
+  return {choice:o.choice,source:'ai'};
+ }catch{return {choice:plan.preferred,source:'fallback'}}
+}
+function makeRecord(id,text,visibility,kind,refs=[]){
+ return {layer:visibility==='hidden'?'hidden_records':kind==='world'?'world_memory':'recent',record:{id,version:1,game_time:null,text,status:visibility==='hidden'?'confirmed':'observed',visibility,kind,refs}};
+}
+function publicView(s){
+ const w=s.simulation;
+ const e=w.events.find(e=>e.id===w.pending);
+ return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s))};
+}
+export function simulateTurn(s,input,{npcChoice}={}){
+ const src=validate(s);
+ if(!input||typeof input!=='object')fail('Invalid action');
+ if(['menu','status','pause'].includes(input.kind))return {state:clone(s),view:publicView(s),changed:false,checkpointDue:[]};
+ if(src.pending&&input.kind!=='choose')return {state:clone(s),view:publicView(s),changed:false,checkpointDue:[]};
+ const next=clone(s),w=next.simulation,m=memoryFor(next);
+ const seq=w.turn+1,entries=[],witnesses=new Map(),milestones=[];
+ let end=w.minute,move=null,talk=null;
+ const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
+ if(input.kind==='choose'){
+  const event=w.events.find(e=>e.id===w.pending),option=event?.options.find(o=>o.id===input.option);
+  if(!option)fail('Choice needs clarification');
+  event.done=true;w.pending=null;
+  emit(makeRecord('turn-'+seq+'-choice','Выбрано: '+option.text,'player','decision'),event.witnesses);
+  milestones.push('decision resolved');
+ }else if(input.kind==='wait'){
+  if(!int(input.minutes,1,1440))fail('Clarify duration');
+  end+=input.minutes;
+  if(input.minutes>=60)milestones.push('time skip');
+ }else if(input.kind==='observe'){end+=1}
+ else if(input.kind==='move'){
+  const route=w.routes.find(r=>r.from===w.location&&r.to===input.destination);
+  if(!route)fail('No known route');
+  end+=route.minutes;move=route;
+ }else if(input.kind==='talk'){
+  talk=w.npcs.find(n=>n.id===input.npc&&n.location===w.location);
+  if(!talk||!str(input.words))fail('Clarify NPC or utterance');
+  end+=1;
+ }else fail('Unrecognized or ambiguous action');
+ // NPC and world events proceed at explicit simulated minutes, never wall-clock time.
+ const due=w.events.filter(e=>!e.done&&e.due<=end).sort((a,b)=>a.due-b.due||Number(b.kind==='decision')-Number(a.kind==='decision')||a.id.localeCompare(b.id));
+ let interrupted=false;
+ for(const e of due){
+  if(e.kind==='decision'){end=e.due;w.pending=e.id;interrupted=true;milestones.push('decision pending');break}
+  w.minute=e.due;e.done=true;
+  if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];relation[f.axis]=Math.max(-100,Math.min(100,(relation[f.axis]??0)+f.delta));}
+  emit(makeRecord('event-'+e.id,e.text,e.visibility,e.kind),e.witnesses);
+ }
+ w.minute=end;
+ if(!interrupted&&move){
+  w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));
+ }
+ if(!interrupted&&talk){
+  const plan=npcPlan(talk,m),choice=npcChoice===undefined?plan.preferred:npcChoice;
+  if(!plan.options.includes(choice))fail('Invalid NPC choice');
+  const messages={respond:'NPC выслушал обращение.',withdraw:'NPC прекратил общение.',observe:'NPC наблюдает.',pursue_goal:'NPC занят собственной целью.'};
+  emit(makeRecord('turn-'+seq+'-words','Слова игрока: '+input.words,'player','dialogue'),[talk.id]);
+  emit(makeRecord('turn-'+seq+'-reply',messages[choice],'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
+  // No automatic affection: only cautious independent reactions to an actual interaction.
+  if(choice==='withdraw')talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
+ }
+ if(!entries.length||input.kind==='wait'||input.kind==='observe'||interrupted){
+  emit(makeRecord('turn-'+seq+'-time',interrupted?'Продвижение времени остановлено перед решением.':'Время продвинулось до '+gameTime(end)+'.','player','time'));
+ }
+ // Keep per-event timestamps: recordTurn uses a common turn end, so append events one by one
+ // via recordTurn with significant=false and count only the final significant entry.
+ let mem=m;
+ for(let i=0;i<entries.length;i++){
+  const item=entries[i],event=item.record.id.startsWith('event-')?w.events.find(e=>'event-'+e.id===item.record.id):null;
+  const result=recordTurn({...next,memory:mem},[item],{gameTime:gameTime(event?.due??end),significant:i===entries.length-1,milestones});
+  mem=result.memory;
+ }
+ for(const [npc,ids] of witnesses){
+  const prior=Object.hasOwn(mem.npc_memory,npc)?mem.npc_memory[npc]:{known_record_ids:[],obligations:[]};
+  mem=setNpcKnowledge(mem,npc,[...prior.known_record_ids,...ids],gameTime(end),prior.obligations);
+ }
+ mem.working={...mem.working,game_time:gameTime(end),phase:'active',scene_id:w.location};
+ next.memory=mem;w.turn=seq;
+ const checkpointDue=[...new Set([...milestones,...(mem.significant_turns-mem.last_checkpoint_turn>=12?['12 significant turns']:[])])];
+ validate(next);
+ // A requested checkpoint is not marked complete; persistence/export must actually create it.
+ return {state:next,view:publicView(next),changed:true,checkpointDue};
+}
+// Future coordinator bridge. A dry run validates the action and detects interruption
+// before any model call. The model cannot alter state; only an allowed NPC choice is used.
+export async function coordinateTurn(s,input,ai){
+ const dry=simulateTurn(s,input);
+ if(!dry.changed||input.kind!=='talk'||!dry.state.memory.recent.some(r=>r.id==='turn-'+dry.state.simulation.turn+'-reply'))return {...dry,aiSource:'not-used'};
+ const n=s.simulation.npcs.find(n=>n.id===input.npc);
+ const picked=await chooseNpcAction(ai,npcPlan(n,memoryFor(s)));
+ return {...simulateTurn(s,input,{npcChoice:picked.choice}),aiSource:picked.source};
+}
+// Completely synthetic fixture; never saved to a player row.
+export function diagnosticFixture(){
+ return {storyStatus:'active',story_id:'synthetic',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:{schema:1,minute:0,turn:0,location:'a',pending:null,locations:[{id:'a',name:'Тест A'},{id:'b',name:'Тест B'}],routes:[{from:'a',to:'b',minutes:10}],npcs:[{id:'n1',location:'a',temperament:'reserved',goals:['synthetic'],relations:{trust:0}},{id:'n2',location:'b',temperament:'outgoing',goals:[],relations:{}}],events:[{id:'e1',due:3,text:'Тестовое скрытое событие',visibility:'hidden',kind:'npc',done:false,witnesses:['n2'],effect:{from:'n2',to:'n1',axis:'trust',delta:3}},{id:'e2',due:5,text:'Тестовое открытое событие',visibility:'player',kind:'world',done:false,witnesses:['n1']},{id:'e3',due:8,text:'Тестовая остановка',visibility:'player',kind:'decision',done:false,witnesses:[],options:[{id:'a',text:'Вариант A'},{id:'b',text:'Вариант B'}]}]}};
+}
+export function runDiagnostics(){
+ const s=diagnosticFixture(),menu=simulateTurn(s,{kind:'menu'}),r=simulateTurn(s,{kind:'move',destination:'b'}),choice=simulateTurn(r.state,{kind:'choose',option:'a'}),talk=simulateTurn(s,{kind:'talk',npc:'n1',words:'test'});
+ return {
+  clock:menu.state.simulation.minute===0&&r.state.simulation.minute===8,
+  world:records(r.state.memory).some(x=>x.id==='event-e1')&&records(r.state.memory).some(x=>x.id==='event-e2'),
+  decisions:r.state.simulation.location==='a'&&r.view.decision?.options.length===2&&choice.state.simulation.pending===null,
+  privacy:!JSON.stringify(r.view).includes('Тестовое скрытое событие')&&npcContext(r.state.memory,'n2').some(x=>x.id==='event-e1')&&!npcContext(r.state.memory,'n1').some(x=>x.id==='event-e1'),
+  npc:talk.state.simulation.npcs[0].relations.suspicion===1&&talk.state.simulation.npcs[0].relations.trust===0&&r.state.simulation.npcs[1].connections.n1.trust===3&&!r.state.simulation.npcs[0].connections,
+  memory:r.state.memory.significant_turns===1&&r.checkpointDue.includes('decision pending')&&r.state.memory.checkpoints.length===0,
+  isolated:s.simulation.minute===0&&s.memory.recent.length===0
+ };
+}

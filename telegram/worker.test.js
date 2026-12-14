@@ -274,3 +274,60 @@ test('Telegram pregame controls: consent before AI, result persists, stale butto
   await msg('/new');assert.equal(state().compatibilityReview,null);
  }finally{DB.sql.close()}
 });
+
+test('sandbox coordinator: explicit time, event order, decisions, causality, private knowledge and checkpoint requests',async()=>{
+ const {diagnosticFixture,simulateTurn,runDiagnostics,gameTime}=await import('./simulation.js');
+ const s=diagnosticFixture();
+ assert.ok(Object.values(runDiagnostics()).every(Boolean));
+ const r=simulateTurn(s,{kind:'move',destination:'b'});
+ assert.equal(r.state.simulation.minute,8);assert.equal(r.state.simulation.location,'a');
+ assert.equal(r.state.simulation.events[0].done,true);
+ assert.equal(r.state.memory.hidden_records[0].game_time,gameTime(3));
+ assert.equal(r.state.memory.world_memory[0].game_time,gameTime(5));
+ assert.equal(r.state.memory.significant_turns,1);
+ assert.equal(r.state.memory.checkpoints.length,0);
+ assert.deepEqual(r.checkpointDue,['decision pending']);
+ assert.equal(simulateTurn(r.state,{kind:'wait',minutes:20}).changed,false);
+ assert.throws(()=>simulateTurn(r.state,{kind:'choose',option:'invalid'}),/clarification/);
+ const c=simulateTurn(r.state,{kind:'choose',option:'a'});
+ const moved=simulateTurn(c.state,{kind:'move',destination:'b'});
+ assert.equal(moved.state.simulation.location,'b');assert.equal(moved.state.simulation.minute,18);
+ assert.equal(moved.state.memory.hidden_records.length,1);
+ assert.doesNotMatch(JSON.stringify(moved.view),/Тестовое скрытое событие|connections|suspicion/);
+ assert.throws(()=>simulateTurn({...s,storyStatus:'waiting'},{kind:'wait',minutes:1}),/not active/);
+ assert.throws(()=>simulateTurn(s,{kind:'move',destination:'unknown'}),/known route/);
+ assert.throws(()=>simulateTurn(s,{kind:'talk',npc:'n2',words:'hello'}),/Clarify/);
+ assert.throws(()=>simulateTurn(s,{kind:'wait',minutes:0}),/duration/);
+ const inconsistent=structuredClone(r.state);inconsistent.simulation.minute=9;
+ assert.throws(()=>simulateTurn(inconsistent,{kind:'menu'}),/pending event|decision|conflict/);
+ assert.equal(s.simulation.minute,0);assert.equal(s.memory.significant_turns,0);
+});
+test('AI coordinator selects only allowed NPC choices; rejects extra fields and never calls AI for menus',async()=>{
+ const {diagnosticFixture,coordinateTurn}=await import('./simulation.js');
+ const s=diagnosticFixture();let calls=0;
+ const ai={run:async(_m,opts)=>{calls++;assert.doesNotMatch(opts.prompt,/synthetic secret|Слова игрока/);return {response:'{"choice":"observe"}'}}};
+ assert.equal((await coordinateTurn(s,{kind:'menu'},ai)).aiSource,'not-used');assert.equal(calls,0);
+ const r=await coordinateTurn(s,{kind:'talk',npc:'n1',words:'test'},ai);
+ assert.equal(r.aiSource,'ai');assert.equal(r.state.simulation.npcs[0].relations.suspicion,undefined);assert.equal(calls,1);
+ const bad=await coordinateTurn(s,{kind:'talk',npc:'n1',words:'test'},{run:async()=>({response:'{"choice":"observe","storyStatus":"active"}'})});
+ assert.equal(bad.aiSource,'fallback');assert.equal(bad.state.simulation.npcs[0].relations.suspicion,1);
+ assert.equal(s.memory.significant_turns,0);
+});
+test('Telegram diagnostics do not create a real story, change profile, memory or saves',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;return {response:'{"choice":"observe"}'}}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:Array(8).fill(null)});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));assert.match(last().text,/✅ Игровое время/);assert.equal(calls,0);assert.deepEqual(state(),original);
+  await click(button('diagnostics_ai'));assert.match(last().text,/Workers AI выбрал/);assert.equal(calls,1);
+  const after=state();assert.equal(after.storyStatus,undefined);assert.equal(after.simulation,undefined);assert.deepEqual(after.profile,original.profile);assert.deepEqual(after.memory,original.memory);assert.deepEqual(after.saves,original.saves);
+ }finally{DB.sql.close()}
+});

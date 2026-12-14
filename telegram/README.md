@@ -63,3 +63,25 @@ confirm canon. A result is linked to the exact reviewed input and invalidated
 on edit. Repeat AI checks are rate-limited to once per minute per player.
 The profile remains a draft even after confirmation. There is deliberately
 no production gameplay activation, NPC simulation or time progression.
+
+### Isolated turn coordinator and diagnostics
+The internal `simulation.js` implements a bounded, structured turn prototype:
+explicit waits, observation, movement along known routes, literal player
+dialogue, independent scheduled world/NPC events, explicit decision stops,
+separate NPC knowledge, directional NPC relationships and memory updates.
+It rejects inactive stories, invalid routes, inconsistent clocks, unresolved
+memory contradictions and ambiguous input. Menus never advance time. Events
+carry their own simulated times; interrupted moves are not silently completed.
+NPC psychological dynamics are a small deterministic baseline, not a full
+general-purpose narrative simulation. Only a validated candidate action may be
+selected by Workers AI; invalid/unavailable model responses use a deterministic
+fallback. No free-form model output modifies game state.
+
+The production `/admin` menu exposes “Проверка игрового движка” and an optional
+Workers AI check. Both use a fixed synthetic fixture, never player story state.
+Only the latter writes a rate-limit timestamp/update metadata; neither saves
+fictional test events. The turn coordinator is NOT wired to production player
+actions or activation. Checkpoint requirements are returned as requests, not
+marked complete; a future transaction must persist the full portable snapshot
+before marking completion. No background narrative clock, story generation,
+combat, or activation is enabled by this adapter update.
