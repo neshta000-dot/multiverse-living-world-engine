@@ -1,3 +1,4 @@
+import {validateEconomy,economyPlan,completeEconomy,economyPublic,economyPartnerPresent,wearCombatEquipment} from './economy.js';
 import {validateResearch} from './research.js';
 import {validateDevelopment,developmentPlan,mentorAvailable,completeDevelopment,settleDevelopment,developmentPublic} from './progression.js';
 import {validateCombat,opponentPresent,permittedActions,resolveCombat,canRecover,recoverCombat,combatPublic} from './combat.js';
@@ -40,6 +41,7 @@ function validate(s){
  validateSocial(w);
  validateRoutines(w);
  validateResearch(w);
+ validateEconomy(w);
  validateCombat(w);
  validateDevelopment(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
@@ -79,7 +81,7 @@ function makeRecord(id,text,visibility,kind,refs=[]){
 function publicView(s){
  const w=s.simulation;
  const e=w.events.find(e=>e.id===w.pending);
- return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{})};
+ return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{}),...(w.economy?{economy:economyPublic(w)}:{})};
 }
 export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const src=validate(s);
@@ -90,7 +92,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  if(src.combat?.player.condition===0&&input.kind!=='choose')fail('Character incapacitated');
  const next=clone(s),w=next.simulation,m=memoryFor(next);
  const seq=w.turn+1,entries=[],witnesses=new Map(),milestones=[];
- let end=w.minute,move=null,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false;
+ let end=w.minute,move=null,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false,economic=null,partnerLost=false;
  const start=w.minute;
  const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
  const stopCombat=()=>{if(w.combat?.status==='active'&&!opponentPresent(w)){w.combat.status='interrupted';emit(makeRecord('turn-'+seq+'-combat-stop','Бой прерван: противник больше недоступен.','player','combat'));milestones.push('combat interrupted');}};
@@ -103,6 +105,8 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  }else if(input.kind==='combat'){
   if(w.combat?.status!=='active'||!permittedActions(w.combat.player,w.combat.rules,{player:true}).includes(input.action))fail('Invalid combat action');
   combatAction=input.action;end+=1;
+ }else if(input.kind==='economy'){
+  economic=economyPlan(w,'player',input);end+=economic.minutes;
  }else if(input.kind==='develop'){
   development=developmentPlan(w,input);end+=development.minutes;
  }else if(input.kind==='recover'){
@@ -131,8 +135,9 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   advancePsychology(w,e.due);advanceSocial(w,e.due);w.minute=e.due;e.done=true;
   if(e.routine){
    const outcome=applyRoutine(w,e,{playerStationary:!move});
-   if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);if(outcome.significant)milestones.push('significant social event');}
+   if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);if(outcome.significant)milestones.push(e.routine.kind.startsWith('economy')?'economic event':e.routine.kind.startsWith('research')?'character development':'significant social event');}
    if(development&&!mentorAvailable(w,development))mentorLost=true;
+   if(economic&&!economyPartnerPresent(w,economic,'player'))partnerLost=true;
    stopCombat();continue;
   }
   if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];const old=relation[f.axis]??0;relation[f.axis]=Math.max(-100,Math.min(100,old+f.delta));relationshipExperience(n,f.axis,relation[f.axis]-old);}
@@ -141,11 +146,18 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  advancePsychology(w,end);advanceSocial(w,end);w.minute=end;
  stopCombat();
  if(!interrupted&&combatAction&&w.combat?.status==='active'){
+  const conditionBefore=w.combat.player.condition;
   const result=resolveCombat(w,combatAction);emit(makeRecord('turn-'+seq+'-combat',result.text,'player','combat'),[w.combat.opponentId]);
   if(result.significant)milestones.push('significant combat event');
+  for(const [i,t] of wearCombatEquipment(w,combatAction,w.combat.player.condition<conditionBefore).entries())emit(makeRecord('turn-'+seq+'-wear-'+i,t,'player','economy'));
  }
  const formEnded=settleDevelopment(w);
  if(formEnded){emit(makeRecord('turn-'+seq+'-form-ended',formEnded,'player','development'));milestones.push('transformation ended');}
+ if(economic){
+  const result=!interrupted&&!partnerLost?completeEconomy(w,'player',economic):null;
+  emit(makeRecord('turn-'+seq+'-economy',result?result.text:'Хозяйственное действие прервано или условия изменились; операция не выполнена.','player','economy'),result?.witnesses??[]);
+  if(result)milestones.push('economic event');
+ }
  if(development){
   const completed=!interrupted&&!mentorLost&&mentorAvailable(w,development);
   const description=completed?completeDevelopment(w,development):'Обучение или изменение прервано; результат не получен, ресурсы занятия не потрачены.';

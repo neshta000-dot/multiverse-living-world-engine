@@ -1,3 +1,4 @@
+import {economyDuration,applyEconomyRoutine,cancelEconomy} from './economy.js';
 import {applyResearchRoutine,cancelResearch} from './research.js';
 import {validSocialMeeting,socialEncounter} from './social.js';
 import {activityChoice,activityExperience,relationshipExperience,meetingExperience} from './psychology.js';
@@ -17,7 +18,7 @@ export function validateRoutines(w){
  invariant(Array.isArray(schedule)&&schedule.length<=48&&new Set(schedule.map(r=>r.id)).size===schedule.length);
  const npcs=new Map(w.npcs.map(n=>[n.id,n])),places=new Set(w.locations.map(l=>l.id)),byId=new Map(schedule.map(r=>[r.id,r]));
  for(const r of schedule){
-  invariant(safeId(r.id)&&minute(r.at)&&npcs.has(r.npc)&&['depart','arrive','activity','meet','researchStart','researchFinish'].includes(r.kind));
+  invariant(safeId(r.id)&&minute(r.at)&&npcs.has(r.npc)&&['depart','arrive','activity','meet','researchStart','researchFinish','economyStart','economyFinish'].includes(r.kind));
   if(r.kind==='depart'){
    const a=byId.get(r.arrival);
    const route=w.routes.find(x=>x.from===r.from&&x.to===r.to);
@@ -41,6 +42,12 @@ export function validateRoutines(w){
    const n=npcs.get(r.npc);invariant(!!w.research&&!!n.research&&!!n.psychology&&w.research.labs.includes(r.location)&&r.requires===undefined);
    const other=byId.get(r.kind==='researchStart'?r.finish:r.start);
    invariant(!!other&&other.npc===r.npc&&other.location===r.location&&(r.kind==='researchStart'?other.kind==='researchFinish'&&other.start===r.id&&other.at===r.at+w.research.minutes:other.kind==='researchStart'&&other.finish===r.id&&r.at===other.at+w.research.minutes));
+  }
+  if(r.kind==='economyStart'||r.kind==='economyFinish'){
+   const n=npcs.get(r.npc),duration=economyDuration(w,r.input);
+   invariant(!!w.economy&&w.economy.accounts.some(a=>a.owner===r.npc)&&places.has(r.location)&&n.goals.includes(r.goal)&&r.requires===undefined&&!!duration);
+   const other=byId.get(r.kind==='economyStart'?r.finish:r.start);
+   invariant(!!other&&other.npc===r.npc&&other.location===r.location&&other.goal===r.goal&&JSON.stringify(other.input)===JSON.stringify(r.input)&&(r.kind==='economyStart'?other.kind==='economyFinish'&&other.start===r.id&&other.at===r.at+duration:other.kind==='economyStart'&&other.finish===r.id&&r.at===other.at+duration));
   }
   if(r.requires!==undefined){
    const dep=byId.get(r.requires);invariant(!!dep&&dep.at<r.at);
@@ -82,12 +89,14 @@ export function applyRoutine(w,e,{playerStationary}){
  const skip=()=>{e.routineOutcome='skipped';return null};
  const finish=(text,location,witnesses)=>{e.routineOutcome='applied';return {text,visibility:visibleAt(location),witnesses}};
  if(r.requires&&w.events.find(x=>x.id===occurrence(day,r.requires))?.routineOutcome!=='applied')return skip();
+ if(r.kind==='economyStart'||r.kind==='economyFinish')return applyEconomyRoutine(w,e,{playerStationary});
+ if(r.kind==='researchStart'&&w.economy?.sessions.some(s=>s.actor===npc.id))return skip();
  if(r.kind==='researchStart'||r.kind==='researchFinish')return applyResearchRoutine(w,e,{playerStationary});
  if(r.kind==='depart'){
   if(npc.transit||npc.location!==r.from)return skip();
   const arrival=w.events.find(x=>x.id===occurrence(day,r.arrival));
   invariant(!!arrival&&!arrival.done);
-  cancelResearch(npc);
+  cancelResearch(npc);cancelEconomy(w,npc.id);
   npc.transit={to:r.to,at:arrival.due,arrival:arrival.id};
   npc.activity=null;
   return finish(name(npc)+' отправляется в путь.',r.from,[npc.id]);
@@ -100,7 +109,7 @@ export function applyRoutine(w,e,{playerStationary}){
  if(npc.transit||npc.location!==r.location)return skip();
  if(r.kind==='activity'){
   const chosen=activityChoice(npc,[r,...(r.alternatives||[])]);if(!chosen)return skip();
-  cancelResearch(npc);
+  cancelResearch(npc);cancelEconomy(w,npc.id);
   npc.activity=chosen.activity;
   npc.goalProgress??={};
   const old=Object.hasOwn(npc.goalProgress,chosen.goal)?npc.goalProgress[chosen.goal]:0;
@@ -112,10 +121,10 @@ export function applyRoutine(w,e,{playerStationary}){
  if(other.transit||other.location!==npc.location)return skip();
  if(r.socialKind!==undefined){
   const result=socialEncounter(npc,other,r.socialKind);if(!result)return skip();
-  cancelResearch(npc);cancelResearch(other);
+  cancelResearch(npc);cancelEconomy(w,npc.id);cancelResearch(other);cancelEconomy(w,other.id);
   return {...finish(result.text,npc.location,[npc.id,other.id]),significant:result.significant};
  }
- cancelResearch(npc);cancelResearch(other);
+ cancelResearch(npc);cancelEconomy(w,npc.id);cancelResearch(other);cancelEconomy(w,other.id);
  npc.connections??={};npc.connections[other.id]??={};
  const relation=npc.connections[other.id];
  const old=relation[r.axis]??0;relation[r.axis]=Math.max(-100,Math.min(100,old+r.delta));
