@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Конфигурация",
+  "type": "object",
+  "properties": {
+    "engine_id": {
+      "const": "multiverse-living-world-engine"
+    },
+    "version": {
+      "type": "string"
+    },
+    "modules": {
+      "type": "array",
+      "minItems": 8,
+      "maxItems": 9,
+      "items": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Модуль",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "parameters"
+        ],
+        "additionalProperties": true
+      }
+    }
+  },
+  "required": [
+    "engine_id",
+    "version",
+    "modules"
+  ],
+  "additionalProperties": true
+}

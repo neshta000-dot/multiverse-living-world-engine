@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Манифест",
+  "type": "object",
+  "properties": {
+    "engine_id": {
+      "const": "multiverse-living-world-engine"
+    },
+    "version": {
+      "type": "string"
+    },
+    "release_sequence": {
+      "type": "integer"
+    },
+    "channel": {
+      "const": "stable"
+    },
+    "update_type": {
+      "type": "string"
+    },
+    "previous_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "save_schema_version": {
+      "type": "integer"
+    },
+    "compatibility": {
+      "type": "string"
+    },
+    "automatic_update_allowed": {
+      "type": "boolean"
+    },
+    "full_backup_required": {
+      "type": "boolean"
+    },
+    "preserve_player_settings": {
+      "type": "boolean"
+    },
+    "retroactive_changes": {
+      "type": "boolean"
+    },
+    "restart_required": {
+      "type": "boolean"
+    },
+    "package": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "migration": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "changelog": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "engine_id",
+    "version",
+    "release_sequence",
+    "channel",
+    "update_type",
+    "previous_version",
+    "save_schema_version",
+    "compatibility",
+    "automatic_update_allowed",
+    "full_backup_required",
+    "preserve_player_settings",
+    "retroactive_changes",
+    "restart_required",
+    "package",
+    "sha256",
+    "migration",
+    "changelog"
+  ],
+  "additionalProperties": true
+}

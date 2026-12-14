@@ -1,0 +1,18 @@
+{
+  "from_version": "1.0.0",
+  "to_version": "1.0.1",
+  "from_schema": 1,
+  "to_schema": 2,
+  "preserve": "all existing fields except engine_version and schema_version",
+  "add_if_absent": {
+    "update": {
+      "channel": "stable",
+      "mode": "auto",
+      "source": null,
+      "consent": false,
+      "last_check": null
+    }
+  },
+  "requires_full_backup": true,
+  "retroactive_changes": false
+}

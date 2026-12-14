@@ -1,0 +1,19 @@
+{
+  "engine_id": "multiverse-living-world-engine",
+  "version": "1.0.1",
+  "release_sequence": 2,
+  "channel": "stable",
+  "update_type": "MINOR",
+  "previous_version": "1.0.0",
+  "save_schema_version": 2,
+  "compatibility": "migration_required",
+  "automatic_update_allowed": true,
+  "full_backup_required": true,
+  "preserve_player_settings": true,
+  "retroactive_changes": false,
+  "restart_required": false,
+  "package": "releases/v1.0.1/engine.md",
+  "sha256": "7f84b9c4e026f3cbb1e3ecd4b86081a134d6b0e579467899fa02f5d812f879b7",
+  "migration": "migrations/1.0.0-to-1.0.1.json",
+  "changelog": "CHANGELOG.md"
+}

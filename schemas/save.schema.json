@@ -1,0 +1,137 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Сохранение истории",
+  "type": "object",
+  "properties": {
+    "engine_version": {
+      "type": "string"
+    },
+    "schema_version": {
+      "enum": [
+        1,
+        2
+      ]
+    },
+    "story_id": {
+      "type": "string"
+    },
+    "world": {
+      "type": "object"
+    },
+    "player": {
+      "type": "object"
+    },
+    "scene": {
+      "type": "object"
+    },
+    "npc": {
+      "type": "array"
+    },
+    "timeline": {
+      "type": "array"
+    },
+    "inventory": {
+      "type": "array"
+    },
+    "relations": {
+      "type": "array"
+    },
+    "pending_events": {
+      "type": "array"
+    },
+    "canon_changes": {
+      "type": "array"
+    },
+    "settings": {
+      "type": "object"
+    },
+    "rules": {
+      "type": "object"
+    },
+    "hidden_events": {
+      "type": "array"
+    },
+    "dialogues": {
+      "type": "array"
+    },
+    "deceased_npc": {
+      "type": "array"
+    },
+    "settings_history": {
+      "type": "array"
+    },
+    "update": {
+      "type": "object",
+      "properties": {
+        "channel": {
+          "const": "stable"
+        },
+        "mode": {
+          "enum": [
+            "auto",
+            "semi",
+            "manual"
+          ]
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "consent": {
+          "type": "boolean"
+        },
+        "last_check": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "channel",
+        "mode",
+        "source",
+        "consent",
+        "last_check"
+      ]
+    }
+  },
+  "required": [
+    "engine_version",
+    "schema_version",
+    "story_id",
+    "world",
+    "player",
+    "scene",
+    "npc",
+    "timeline",
+    "inventory",
+    "relations",
+    "pending_events",
+    "canon_changes",
+    "settings",
+    "rules",
+    "dialogues",
+    "deceased_npc",
+    "settings_history"
+  ],
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 2
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "update"
+        ]
+      }
+    }
+  ]
+}
