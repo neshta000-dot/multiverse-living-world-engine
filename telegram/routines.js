@@ -1,3 +1,4 @@
+import {validSocialMeeting,socialEncounter} from './social.js';
 import {activityChoice,activityExperience,relationshipExperience,meetingExperience} from './psychology.js';
 // Deterministic daily NPC schedule. Time advances only with an explicit simulated turn.
 const safeId=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,24}$/.test(v)&&!['__proto__','constructor','prototype'].includes(v);
@@ -32,7 +33,8 @@ export function validateRoutines(w){
    if(n.psychology)invariant(n.psychology.goals.some(g=>g.id===r.goal));
   }
   if(r.kind==='meet'){
-   invariant(places.has(r.location)&&npcs.has(r.other)&&r.npc!==r.other&&axes.includes(r.axis)&&Number.isInteger(r.delta)&&Math.abs(r.delta)<=10);
+   invariant(places.has(r.location)&&npcs.has(r.other)&&r.npc!==r.other);
+   invariant(r.socialKind===undefined?axes.includes(r.axis)&&Number.isInteger(r.delta)&&Math.abs(r.delta)<=10:validSocialMeeting(npcs.get(r.npc),npcs.get(r.other),r));
   }
   if(r.requires!==undefined){
    const dep=byId.get(r.requires);invariant(!!dep&&dep.at<r.at);
@@ -99,6 +101,10 @@ export function applyRoutine(w,e,{playerStationary}){
  }
  const other=w.npcs.find(n=>n.id===r.other);
  if(other.transit||other.location!==npc.location)return skip();
+ if(r.socialKind!==undefined){
+  const result=socialEncounter(npc,other,r.socialKind);if(!result)return skip();
+  return {...finish(result.text,npc.location,[npc.id,other.id]),significant:result.significant};
+ }
  npc.connections??={};npc.connections[other.id]??={};
  const relation=npc.connections[other.id];
  const old=relation[r.axis]??0;relation[r.axis]=Math.max(-100,Math.min(100,old+r.delta));

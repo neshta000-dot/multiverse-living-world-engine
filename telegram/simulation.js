@@ -1,3 +1,4 @@
+import {validateSocial,advanceSocial} from './social.js';
 import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
@@ -33,6 +34,7 @@ function validate(s){
   if(e.effect!==undefined){const f=e.effect;if(e.kind!=='npc'||!f||!npcs.has(f.from)||!npcs.has(f.to)||f.from===f.to||!axes.includes(f.axis)||!int(f.delta,-20,20))fail('Invalid relation effect')}
  }
  for(const n of w.npcs)validatePsychology(n);
+ validateSocial(w);
  validateRoutines(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
  if(memoryFor(s).pending_reconstruction||memoryFor(s).contradictions.length)fail('Memory requires reconciliation');
@@ -108,16 +110,16 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  let interrupted=false;
  for(const e of due){
   if(e.kind==='decision'){end=e.due;w.pending=e.id;interrupted=true;milestones.push('decision pending');break}
-  advancePsychology(w,e.due);w.minute=e.due;e.done=true;
+  advancePsychology(w,e.due);advanceSocial(w,e.due);w.minute=e.due;e.done=true;
   if(e.routine){
    const outcome=applyRoutine(w,e,{playerStationary:!move});
-   if(outcome)emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);
+   if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);if(outcome.significant)milestones.push('significant social event');}
    continue;
   }
   if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];const old=relation[f.axis]??0;relation[f.axis]=Math.max(-100,Math.min(100,old+f.delta));relationshipExperience(n,f.axis,relation[f.axis]-old);}
   emit(makeRecord('event-'+e.id,e.text,e.visibility,e.kind),e.witnesses);
  }
- advancePsychology(w,end);w.minute=end;
+ advancePsychology(w,end);advanceSocial(w,end);w.minute=end;
  if(!interrupted&&move){
   w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));
  }

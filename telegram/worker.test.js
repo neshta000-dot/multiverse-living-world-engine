@@ -527,3 +527,43 @@ test('Telegram psychology diagnostic only uses synthetic NPCs and does not persi
   assert.match(last().text,/История не запущена/);assert.equal(calls,0);assert.deepEqual(state(),original);
  }finally{DB.sql.close()}
 });
+test('NPC social evolution: directional friendship, independent romance, rejection, betrayal and reconciliation',async()=>{
+ const {socialFixture,socialDiagnostics}=await import('./social-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ assert.ok(Object.values(socialDiagnostics().checks).every(Boolean));
+ const invalid=socialFixture();invalid.simulation.npcs[0].social.age=17;
+ assert.throws(()=>simulateTurn(invalid,{kind:'menu'}),/social/);
+ const inconsistent=socialFixture();inconsistent.simulation.npcs[0].social.ties.n2.partnered=true;
+ assert.throws(()=>simulateTurn(inconsistent,{kind:'menu'}),/social/);
+ const bad=socialFixture();bad.simulation.routines.find(r=>r.id==='mutual').delta=10;
+ assert.throws(()=>simulateTurn(bad,{kind:'menu'}),/routine/);
+ const apart=socialFixture();apart.simulation.npcs[2].location='a';
+ const r=simulateTurn(apart,{kind:'wait',minutes:8});
+ assert.equal(r.state.simulation.events.find(e=>e.id==='routine-0-one-sided').routineOutcome,'skipped');
+ assert.equal(r.state.simulation.npcs[0].social.ties.n3,undefined);
+ // When observers are actually present, only observable statements are shown.
+ const visible=socialFixture();visible.simulation.location='b';
+ const v=simulateTurn(visible,{kind:'wait',minutes:8});
+ assert.match(JSON.stringify(v.view),/отказывается/);
+ assert.doesNotMatch(JSON.stringify(v.view),/attraction|grievance|preferences|partnered/);
+});
+test('Telegram social diagnostics expose checks but never save synthetic relationships or call AI',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_social'));
+  assert.equal((last().text.match(/✅/g)||[]).length,13);
+  assert.match(last().text,/✅ Безответная симпатия и соблюдение отказа/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|attraction|grievance/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);assert.deepEqual(state(),original);
+ }finally{DB.sql.close()}
+});

@@ -1,3 +1,4 @@
+import {socialDiagnostics} from './social-diagnostics.js';
 import {psychologyDiagnostics} from './psychology-diagnostics.js';
 import {livingDiagnostics} from './living-world.js';
 import {dynamicDiagnostics} from './dynamic.js';
@@ -186,7 +187,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
  const explicit=['update','migrate'].includes(a)||apply;
  const decision=migrationDecision(s,release,explicit);
- const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','diagnostics_dynamic','diagnostics_living','diagnostics_psychology','status','skills','inventory','equipment','time','location','pause','skip'];
+ const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','diagnostics_dynamic','diagnostics_living','diagnostics_psychology','diagnostics_social','status','skills','inventory','equipment','time','location','pause','skip'];
  const safe=safeActions.includes(a)||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
  const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
  if(decision!=='current'){
@@ -330,7 +331,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a==='diagnostics'){
   let checks;try{checks=runDiagnostics()}catch{return display('Тест движка не пройден. Игровые данные не изменены.',BACK)}
   const names={clock:'Игровое время',world:'Независимые события',decisions:'Остановка перед выбором',privacy:'Скрытые сведения и знания NPC',npc:'Реакции и отношения NPC',memory:'Память и запрос контрольной точки',isolated:'Изоляция от анкеты'};
-  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],['Проверить повествование','diagnostics_narrative'],['Проверить свободные действия','diagnostics_dynamic'],['Проверить живой мир','diagnostics_living'],['Проверить психологию NPC','diagnostics_psychology'],...BACK]);
+  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],['Проверить повествование','diagnostics_narrative'],['Проверить свободные действия','diagnostics_dynamic'],['Проверить живой мир','diagnostics_living'],['Проверить психологию NPC','diagnostics_psychology'],['Проверить отношения NPC','diagnostics_social'],...BACK]);
  }
  if(a==='diagnostics_ai'){
   if(s.lastDiagnosticAIAt&&Date.now()-s.lastDiagnosticAIAt<60000)return display('Повторная проверка ИИ доступна через минуту.',[['Проверка движка','diagnostics'],...BACK]);
@@ -370,6 +371,12 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   const names={individual:'Индивидуальность характера',needs:'Потребности и игровое время',motivation:'Выбор занятия и смена приоритета целей',experience:'Влияние опыта и направленных отношений',reaction:'Изменение реакции на обращение',chronology:'Последовательность расчёта времени',pause:'Пауза и остановка до решения',privacy:'Скрытые показатели и личные знания NPC',isolation:'Изоляция теста'};
   const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
   return display(header('ПРОВЕРКА ПСИХОЛОГИИ NPC')+'Искусственные персонажи. Упрощённая модель мотивации.\n\n'+report+'\n\nТест не сохраняется. Игровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
+ }
+ if(a==='diagnostics_social'){
+  let result;try{result=socialDiagnostics()}catch{return display('Тест отношений NPC не пройден. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);}
+  const names={cooperation:'Развитие доверия через сотрудничество',friendship:'Независимая дружба и близость',individuality:'Личные предпочтения и соперничество',refusal:'Безответная симпатия и соблюдение отказа',mutual:'Взаимное начало отношений',conflict:'Конфликт, предательство и эмоциональные последствия',apology:'Извинение без автоматического прощения',repair:'Восстановление доверия и примирение',separation:'Расставание и личные границы',chronology:'Эмоции и причинность игрового времени',pause:'Пауза и остановка до решения',privacy:'Скрытые отношения и знания участников',isolation:'Изоляция теста'};
+  const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
+  return display(header('ПРОВЕРКА ОТНОШЕНИЙ NPC')+'Искусственные взрослые персонажи. Ограниченная модель социальных событий.\n\n'+report+'\n\nТест не сохраняется. Игровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
  }
  if(a==='compatibility'){
   const p=preflight(s.profile),r=s.compatibilityReview;

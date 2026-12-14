@@ -140,3 +140,22 @@ pre-turn choices. The fixed diagnostic requires no AI and never writes
 player state. This is a bounded numerical prototype, not a full model of
 personality, biographical memories, open-ended planning or romantic
 dynamics. Live story activation remains disconnected.
+
+Social evolution prototype: optional per-NPC adult romance preferences,
+directional friendship, attraction, grievances and emotional aftermath.
+Authored meetings require actual co-location. Cooperation builds trust
+and closeness; conflict and betrayal have different directional effects.
+Rivalry changes envy/jealousy toward the actual participant, not guessed
+third-party information. An apology does not forgive a grievance; the hurt
+participant may accept later, after sufficient repair and emotional recovery.
+A romantic offer requires the initiator's willingness and independent
+acceptance by an eligible adult NPC. Rejection closes that recipient's
+boundary, ending a partnership closes both; only an explicit later
+opportunity initiated by the respective NPC can reopen its boundary.
+Relationship changes request checkpoints for significant events; the
+prototype never marks them complete. Private scores, preferences and
+unobserved events stay out of public memory and scenes. Emotional intensity
+decays only during explicit game time. The fixed test uses artificial
+adult NPCs only, no AI or player writes. This remains a bounded event-driven
+prototype, not open-ended relationship planning, real psychology,
+player romance, or a complete social simulation.
