@@ -567,3 +567,53 @@ test('Telegram social diagnostics expose checks but never save synthetic relatio
   assert.match(last().text,/История не запущена/);assert.equal(calls,0);assert.deepEqual(state(),original);
  }finally{DB.sql.close()}
 });
+test('Abstract combat: explicit actions, independent NPC response, world limits, outcomes and recovery',async()=>{
+ const {combatFixture,combatDiagnostics}=await import('./combat-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ assert.ok(Object.values(combatDiagnostics().checks).every(Boolean));
+ const clean=()=>{const s=combatFixture();s.simulation.events=[];return s};
+ const s=clean(),before=JSON.stringify(s);
+ assert.throws(()=>simulateTurn(s,{kind:'wait',minutes:60}),/Combat requires/);
+ assert.throws(()=>simulateTurn(s,{kind:'recover',mode:'care',minutes:5}),/Combat requires/);
+ assert.throws(()=>simulateTurn(s,{kind:'combat',action:'unknown'}),/Invalid combat action/);
+ assert.equal(JSON.stringify(s),before);
+ const invalid=clean();invalid.simulation.combat.player.stamina=-1;
+ assert.throws(()=>simulateTurn(invalid,{kind:'menu'}),/combat/);
+ const incompatible=clean();incompatible.simulation.combat.player.ability.system='other';
+ assert.throws(()=>simulateTurn(incompatible,{kind:'combat',action:'energy'}),/Invalid combat action/);
+ const weak=clean();weak.simulation.combat.player.condition=1;
+ const loss=simulateTurn(weak,{kind:'combat',action:'strike'});
+ assert.equal(loss.state.simulation.combat.status,'defeat');
+ assert.throws(()=>simulateTurn(loss.state,{kind:'recover',mode:'care',minutes:5}),/incapacitated/);
+ assert.throws(()=>simulateTurn(loss.state,{kind:'move',destination:'b'}),/incapacitated/);
+ const away=clean();away.simulation.routines=[{id:'depart',kind:'depart',npc:'n1',from:'a',to:'b',arrival:'arrival',at:1},{id:'arrival',kind:'arrive',npc:'n1',departure:'depart',at:11}];
+ const interrupted=simulateTurn(away,{kind:'combat',action:'strike'});
+ assert.equal(interrupted.state.simulation.combat.status,'interrupted');assert.equal(interrupted.state.simulation.combat.round,0);assert.equal(interrupted.state.simulation.combat.player.stamina,100);
+ const care=clean();care.simulation.combat.player.condition=50;care.simulation.combat.status='surrendered';
+ care.simulation.events=[{id:'decision',due:2,text:'Решение',visibility:'player',kind:'decision',done:false,witnesses:[],options:[{id:'a',text:'A'},{id:'b',text:'B'}]}];
+ const stop=simulateTurn(care,{kind:'recover',mode:'care',minutes:5});
+ assert.equal(stop.state.simulation.minute,2);assert.equal(stop.state.simulation.combat.kits,1);assert.equal(stop.state.simulation.combat.player.condition,50);
+ const partial=simulateTurn(care,{kind:'recover',mode:'rest',minutes:5});assert.equal(partial.state.simulation.combat.player.condition,52);
+ const unsafe=clean();unsafe.simulation.combat.status='surrendered';unsafe.simulation.combat.rules.safeLocations=['b'];
+ assert.throws(()=>simulateTurn(unsafe,{kind:'recover',mode:'rest',minutes:10}),/Invalid recovery/);
+});
+test('Telegram combat diagnostic never uses live player state, AI or persistence',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_combat'));
+  assert.equal((last().text.match(/✅/g)||[]).length,12);
+  assert.match(last().text,/✅ Победа, поражение и ничья/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|durability/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);assert.deepEqual(state(),original);
+ }finally{DB.sql.close()}
+});

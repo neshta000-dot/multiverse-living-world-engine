@@ -1,3 +1,4 @@
+import {permittedActions,canRecover} from './combat.js';
 // Dynamic narrative prototype, restricted to an isolated artificial fixture.
 // Free input is parsed conservatively; AI prose is a non-canonical preview.
 import {diagnosticFixture,simulateTurn} from './simulation.js';
@@ -17,6 +18,17 @@ export function parseFreeAction(state,raw){
   const d=w.events.find(e=>e.id===w.pending);
   const matches=d.options.filter(o=>norm(o.text)===t);
   return matches.length===1?{kind:'choose',option:matches[0].id}:clarify('Уточни решение из доступных вариантов.');
+ }
+ if(w.combat?.status==='active'){
+  const actions={'атакую':'strike','защищаюсь':'guard','уклоняюсь':'dodge','применяю энергию':'energy','выжидаю':'hold','отступаю':'retreat','сдаюсь':'surrender'};
+  const action=Object.hasOwn(actions,t)?actions[t]:null;
+  return action&&permittedActions(w.combat.player,w.combat.rules,{player:true}).includes(action)?{kind:'combat',action}:clarify('Уточни доступное боевое действие.');
+ }
+ if(w.combat){
+  if(w.combat.player.condition===0)return clarify('Персонаж пока не может самостоятельно действовать.');
+  const rest=/^отдыхаю (\d{1,4}) минут[уы]?$/.exec(t);
+  if(rest)return Number(rest[1])>=1&&Number(rest[1])<=1440&&canRecover(w,'rest')?{kind:'recover',mode:'rest',minutes:Number(rest[1])}:clarify('Уточни безопасное место и длительность отдыха.');
+  if(t==='использую ресурс восстановления')return canRecover(w,'care')?{kind:'recover',mode:'care',minutes:5}:clarify('Восстановление недоступно.');
  }
  if(['осматриваюсь','осматриваюсь вокруг','оглядываюсь','смотрю вокруг','осмотреться'].includes(t))return {kind:'observe'};
  const wait=/^(?:жду|подожду|ожидаю|подождать)\s+(\d{1,4})\s+(минут[уы]?|мин|час(?:а|ов)?|ч)$/.exec(t);

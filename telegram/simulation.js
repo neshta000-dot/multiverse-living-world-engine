@@ -1,3 +1,4 @@
+import {validateCombat,opponentPresent,permittedActions,resolveCombat,canRecover,recoverCombat,combatPublic} from './combat.js';
 import {validateSocial,advanceSocial} from './social.js';
 import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
@@ -36,6 +37,7 @@ function validate(s){
  for(const n of w.npcs)validatePsychology(n);
  validateSocial(w);
  validateRoutines(w);
+ validateCombat(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
  if(memoryFor(s).pending_reconstruction||memoryFor(s).contradictions.length)fail('Memory requires reconciliation');
  if(memoryFor(s).working.phase==='active'&&memoryFor(s).working.game_time!==gameTime(w.minute))fail('Clock-memory conflict');
@@ -73,23 +75,33 @@ function makeRecord(id,text,visibility,kind,refs=[]){
 function publicView(s){
  const w=s.simulation;
  const e=w.events.find(e=>e.id===w.pending);
- return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s))};
+ return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{})};
 }
 export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const src=validate(s);
  if(!input||typeof input!=='object')fail('Invalid action');
  if(['menu','status','pause'].includes(input.kind))return {state:clone(s),view:publicView(s),changed:false,checkpointDue:[]};
  if(src.pending&&input.kind!=='choose')return {state:clone(s),view:publicView(s),changed:false,checkpointDue:[]};
+ if(src.combat?.status==='active'&&!['combat','choose'].includes(input.kind))fail('Combat requires explicit action');
+ if(src.combat?.player.condition===0&&input.kind!=='choose')fail('Character incapacitated');
  const next=clone(s),w=next.simulation,m=memoryFor(next);
  const seq=w.turn+1,entries=[],witnesses=new Map(),milestones=[];
- let end=w.minute,move=null,talk=null,reactionPlan=null;
+ let end=w.minute,move=null,talk=null,reactionPlan=null,combatAction=null,recovery=null;
+ const start=w.minute;
  const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
+ const stopCombat=()=>{if(w.combat?.status==='active'&&!opponentPresent(w)){w.combat.status='interrupted';emit(makeRecord('turn-'+seq+'-combat-stop','Бой прерван: противник больше недоступен.','player','combat'));milestones.push('combat interrupted');}};
  if(input.kind==='choose'){
   const event=w.events.find(e=>e.id===w.pending),option=event?.options.find(o=>o.id===input.option);
   if(!option)fail('Choice needs clarification');
   event.done=true;w.pending=null;
   emit(makeRecord('turn-'+seq+'-choice','Выбрано: '+option.text,'player','decision'),event.witnesses);
   milestones.push('decision resolved');
+ }else if(input.kind==='combat'){
+  if(w.combat?.status!=='active'||!permittedActions(w.combat.player,w.combat.rules,{player:true}).includes(input.action))fail('Invalid combat action');
+  combatAction=input.action;end+=1;
+ }else if(input.kind==='recover'){
+  if(!canRecover(w,input.mode)||!int(input.minutes,1,1440)||input.mode==='care'&&input.minutes!==5)fail('Invalid recovery action');
+  recovery=input.mode;end+=input.minutes;
  }else if(input.kind==='wait'){
   if(!int(input.minutes,1,1440))fail('Clarify duration');
   end+=input.minutes;
@@ -114,12 +126,20 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   if(e.routine){
    const outcome=applyRoutine(w,e,{playerStationary:!move});
    if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);if(outcome.significant)milestones.push('significant social event');}
-   continue;
+   stopCombat();continue;
   }
   if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];const old=relation[f.axis]??0;relation[f.axis]=Math.max(-100,Math.min(100,old+f.delta));relationshipExperience(n,f.axis,relation[f.axis]-old);}
   emit(makeRecord('event-'+e.id,e.text,e.visibility,e.kind),e.witnesses);
  }
  advancePsychology(w,end);advanceSocial(w,end);w.minute=end;
+ stopCombat();
+ if(!interrupted&&combatAction&&w.combat?.status==='active'){
+  const result=resolveCombat(w,combatAction);emit(makeRecord('turn-'+seq+'-combat',result.text,'player','combat'),[w.combat.opponentId]);
+  if(result.significant)milestones.push('significant combat event');
+ }
+ if(recovery&&end>start&&(!interrupted||recovery==='rest')){
+  const text=recoverCombat(w,recovery,end-start);emit(makeRecord('turn-'+seq+'-recovery',interrupted?'Отдых прерван; учтено только прошедшее время.':text,'player','combat'));
+ }
  if(!interrupted&&move){
   w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));
  }

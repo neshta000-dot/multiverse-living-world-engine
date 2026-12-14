@@ -159,3 +159,23 @@ decays only during explicit game time. The fixed test uses artificial
 adult NPCs only, no AI or player writes. This remains a bounded event-driven
 prototype, not open-ended relationship planning, real psychology,
 player romance, or a complete social simulation.
+
+Combat prototype: optional isolated abstract one-on-one encounters with
+explicit strike/guard/dodge/energy/hold/retreat/surrender choices. Fixed
+fictional power, reaction and durability are not scaled to the opponent;
+the deterministic opponent chooses from its own available actions without
+seeing the player's chosen move. Condition, stamina, strain and energy
+are separate bounded game values. An energy technique requires an authored
+ability, matching world energy system, power ceiling and available resource.
+Rounds resolve simultaneously, stop before any scheduled decision, and
+interrupt if the opponent is no longer present. Defeat prevents subsequent
+independent action; no automatic revival. Voluntary disengagement does
+not teleport the character. A safe-location rest or limited fictional
+recovery resource can restore game values after combat; interrupted resource
+use consumes nothing, partial rest accounts only for elapsed minutes.
+Significant outcomes request checkpoints, not fabricated saved snapshots.
+Public observations omit opponent numeric attributes and ability data.
+No actual physiology/medical model, weapons or body-target mechanics,
+open-ended combat planning, multi-opponent combat, or production story
+activation is implemented. The diagnostic uses a fixed artificial fixture
+with no player writes or AI calls.
