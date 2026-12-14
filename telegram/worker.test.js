@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import worker from './worker.js';
-import { stableStatus, installedStableStatus } from './game.js';
+import { stableStatus, installedStableStatus, onGameUpdate, notifyReleases } from './game.js';
+import { RELEASE,migrationDecision,migratePlayer } from './release-policy.js';
 import bundledStable from './stable-bundle.js';
 import fs from 'node:fs';
 
 function d1(){
  const sql=new DatabaseSync(':memory:');
- return {sql,prepare(q){let args=[];return {bind(...v){args=v;return this},async run(){return {meta:{changes:Number(sql.prepare(q).run(...args).changes)}}},async first(){return sql.prepare(q).get(...args)}}}};
+ return {sql,prepare(q){let args=[];return {bind(...v){args=v;return this},async run(){return {meta:{changes:Number(sql.prepare(q).run(...args).changes)}}},async first(){return sql.prepare(q).get(...args)},async all(){return {results:sql.prepare(q).all(...args)}}}}};
 }
 test('secure setup; consent, profile, snapshots, isolation, deletion, and no automatic story',async()=>{
  const root='https://multiverse-living-world.sulimps5.workers.dev', DB=d1();
@@ -134,4 +135,72 @@ test('bundled Stable independently verifies installed bytes without claiming cur
   manifest.core_lock=false;
   assert.match(await installedStableStatus({...bundledStable,manifest:Buffer.from(JSON.stringify(manifest)).toString('base64')}),/Конфликт встроенного манифеста/);
  }finally{globalThis.fetch=old}
+});
+
+const future=(kind='compatible')=>({...RELEASE,version:'1.0.5',type:kind==='major'?'MAJOR':'PATCH',sequence:6,transitions:[{from:'1.0.4',fromSchema:1,kind,requiresConsent:false}]});
+function player(extra={}){
+ return {schema:1,engine:'V1.0.4',consentAt:'2026-12-14',session:'a1234567890b',screen:'menu',section:1,profile:['Алекс | 21','Оригинальный мир',null,null,null,null,null,null],settings:{language:'Русский'},confirmed:true,updateMode:'auto',sourceConsent:true,saves:[{at:'2026-12-14',profile:['Алекс | 21','Оригинальный мир'],settings:{language:'Русский'},section:1,engine:'V1.0.4'}],lastUpdate:null,migrationBackups:[],...extra};
+}
+test('reviewed migrations: modes, mandatory consent, backup limit, no downgrade or unsupported schema',()=>{
+ const s=player();
+ assert.equal(migrationDecision(s,future()),'auto');
+ assert.equal(migrationDecision(player({updateMode:'semi'}),future()),'confirm');
+ assert.equal(migrationDecision(player({updateMode:'manual'}),future()),'deferred');
+ assert.equal(migrationDecision(player({updateMode:'manual'}),future(),true),'confirm');
+ assert.equal(migrationDecision(s,future('major')),'confirm');
+ assert.equal(migrationDecision(s,{...future(),transitions:[{...future().transitions[0],requiresConsent:true}]}),'confirm');
+ assert.equal(migrationDecision(player({sourceConsent:false}),future()),'source');
+ assert.equal(migrationDecision(player({schema:2}),future()),'unsupported');
+ assert.equal(migrationDecision(player({engine:'V2.0.0'}),future()),'unsupported');
+ assert.equal(migrationDecision(s,{...future(),transitions:[]}), 'unsupported');
+ assert.throws(()=>migratePlayer(s,future('major')),/not authorized/);
+ const migrated=migratePlayer(s,future());
+ assert.equal(migrated.engine,'V1.0.5');
+ assert.deepEqual(migrated.profile,s.profile);
+ assert.deepEqual(migrated.settings,s.settings);
+ assert.deepEqual(migrated.saves,s.saves);
+ assert.equal(migrated.migrationBackups.length,1);
+ assert.equal(migrated.migrationBackups[0].state.engine,'V1.0.4');
+ assert.deepEqual(migrated.migrationBackups[0].state.saves,s.saves);
+ assert.equal(migrated.migrationBackups[0].state.session,undefined);
+ assert.equal(migratePlayer(s,future('major'),true).engine,'V1.0.5');
+ assert.throws(()=>migratePlayer(player({migrationBackups:Array(5).fill({})}),future()),/Backup limit/);
+});
+test('Telegram migration integration: auto, major confirm, stale target, manual, backup and opt-in push',async()=>{
+ const DB=d1(),env={DB,TELEGRAM_BOT_TOKEN:'synthetic-test-token'},log=[];
+ const tg=async(_e,method,body)=>{log.push({method,body});return true};
+ const seed=(id,s)=>DB.sql.prepare('INSERT INTO mlw_players_v1 (telegram_id,rev,state) VALUES (?,1,?)').run(String(id),JSON.stringify(s));
+ const row=id=>DB.sql.prepare('SELECT rev,state FROM mlw_players_v1 WHERE telegram_id=?').get(String(id));
+ const state=id=>JSON.parse(row(id).state);
+ let seq=10;
+ const invoke=(id,update,release,valid=true)=>onGameUpdate(env,{update_id:++seq,...update},tg,{release,verifyPackage:async()=>valid});
+ const msg=(id,text,release,valid)=>invoke(id,{message:{from:{id},chat:{id,type:'private'},text}},release,valid);
+ const click=(id,data,release,valid)=>invoke(id,{callback_query:{id:'test'+seq,from:{id},message:{chat:{id,type:'private'}},data}},release,valid);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE IF NOT EXISTS mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  seed(1,player());seed(2,player());seed(3,player({updateMode:'manual'}));seed(4,player());
+  seed(5,player({releaseNotifications:true}));seed(6,player({releaseNotifications:false}));seed(7,player({releaseNotifications:true,sourceConsent:false}));
+  await msg(1,'/menu',future());
+  assert.match(last().text,/Резервная копия создана/);assert.equal(state(1).engine,'V1.0.5');
+  assert.equal(state(1).migrationBackups.length,1);assert.equal(state(2).engine,'V1.0.4');
+  await msg(2,'/menu',future('major'));assert.match(last().text,/Крупное обновление требует подтверждения/);
+  assert.equal(state(2).engine,'V1.0.4');const approve=button('apply_update:1.0.5');
+  await click(2,approve.replace('1.0.5','1.0.6'),future('major'));assert.match(last().text,/устарело/);assert.equal(state(2).engine,'V1.0.4');
+  await click(2,approve,future('major'));assert.equal(state(2).engine,'V1.0.5');assert.equal(state(2).migrationBackups.length,1);
+  await click(2,approve,future('major'));assert.equal(state(2).migrationBackups.length,1);
+  await msg(3,'/new',future());assert.match(last().text,/ручной режим/);assert.equal(state(3).engine,'V1.0.4');
+  await msg(3,'/update',future());await click(3,button('apply_update:1.0.5'),future());assert.equal(state(3).engine,'V1.0.5');
+  await msg(4,'/menu',future(),false);assert.match(last().text,/пакет не проверен/);assert.equal(state(4).engine,'V1.0.4');
+  log.length=0;await notifyReleases(env,tg,{release:future(),channel:{version:'1.0.5'},verifyPackage:async()=>true});
+  assert.deepEqual(log.filter(x=>x.method==='sendMessage').map(x=>x.body.chat_id),[5]);
+  await notifyReleases(env,tg,{release:future(),channel:{version:'1.0.5'},verifyPackage:async()=>true});
+  assert.equal(log.length,1);
+  assert.equal(state(5).engine,'V1.0.4');assert.equal(state(6).notifiedVersion,undefined);
+  await msg(5,'/update-settings',RELEASE);await click(5,button('notify_toggle'),RELEASE);
+  assert.equal(state(5).releaseNotifications,false);
+  await msg(1,'/archive',future());await click(1,button('prune_backup'),future());
+  await click(1,button('prune_backup_confirm'),future());assert.equal(state(1).migrationBackups.length,0);assert.equal(state(1).saves.length,1);
+ }finally{DB.sql.close()}
 });

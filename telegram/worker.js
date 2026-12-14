@@ -1,6 +1,5 @@
-import { onGameUpdate } from './game.js';
+import { onGameUpdate, notifyReleases, VERSION } from './game.js';
 const HOST = 'multiverse-living-world.sulimps5.workers.dev';
-const VERSION = 'V1.0.4';
 const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const encoder = new TextEncoder();
 async function digest(value) {
@@ -24,6 +23,7 @@ async function telegram(env,method,params) {
  return data.result;
 }
 export default {
+ async scheduled(controller,env){await notifyReleases(env,telegram);},
  async fetch(request,env){
   const url=new URL(request.url);
   if(url.hostname!==HOST)return plain('Not found',404);

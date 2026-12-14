@@ -1,11 +1,13 @@
 // Telegram onboarding and persistent player drafts. No narrative generation in this stage.
 import bundledStable from './stable-bundle.js';
-export const VERSION='V1.0.4';
+import {RELEASE,migrationDecision,migratePlayer,validVersion,compareVersions} from './release-policy.js';
+export const VERSION='V'+RELEASE.version;
 const REPO='https://github.com/neshta000-dot/multiverse-living-world-engine';
 const RAW='https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/';
 const API='https://api.github.com/repos/neshta000-dot/multiverse-living-world-engine/contents/';
-const ENGINE_HASH='7f374edecfbc0a89ed82103b19be099d428b64746a88fb5a32754000efc445ba';
-const CONFIG_HASH='c4fcc14659ed3c1725deca607056bb64c312ed55b0fc7b70a1e524c64cc05cc4';
+const ENGINE_HASH=RELEASE.engineHash;
+const CONFIG_HASH=RELEASE.configHash;
+const RELEASE_PATH='releases/v'+RELEASE.version+'/';
 const SECTION=[
  ['Личность','Имя | возраст (18+) | пол, раса, внешность, голос, характер, привычки. Первые два поля обязательны.'],
  ['Мир и появление','Мир | эпоха, таймлайн, дата, место, способ появления и роль. Название мира обязательно.'],
@@ -20,11 +22,11 @@ const MENU=[['✨ Новая реинкарнация','new'],['🌐 Катал�
 const PREFERENCES={language:'Язык',style:'Стиль повествования',answer_length:'Длина ответа',content_limits:'Ограничения содержания',genre:'Жанр',atmosphere:'Атмосфера',illustrations:'Иллюстрации',notification_preferences:'Уведомления',interface_preferences:'Интерфейс',reincarnation_preferences:'Предпочтения реинкарнации'};
 const COMMANDS='status profile skills inventory equipment relations world location time timeline npc quests journal recap skip pause continue save quicksave load saves checkpoint export archive memory menu settings help admin consistency correct restart ooc style rules new update version changelog rollback channel update-settings update-status backup migrate compatibility releases repository'.split(' ');
 const BACK=[['0. Главное меню','menu']];
-const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки и сохранения, отдельно для каждого игрока. В будущих игровых сценах текст будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Без согласия данные игры не сохраняются.';
+const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки и сохранения, отдельно для каждого игрока. В будущих игровых сценах текст будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Уведомления о релизах вне чата выключены по умолчанию; их можно включить или выключить в разделе обновлений. Перед миграцией сохраняется полная копия игровых данных. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Без согласия данные игры не сохраняются.';
 const CREATE='CREATE TABLE IF NOT EXISTS mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)';
-const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null});
+const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null,releaseNotifications:false,migrationBackups:[]});
 async function hexHash(buf){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)),b=>b.toString(16).padStart(2,'0')).join('')}
-const SOURCE_FILES={'channels/stable.json':'манифест Stable','releases/v1.0.4/engine.md':'правила','releases/v1.0.4/config.json':'конфигурация'};
+const SOURCE_FILES={'channels/stable.json':'манифест Stable',[RELEASE_PATH+'engine.md']:'правила',[RELEASE_PATH+'config.json']:'конфигурация'};
 class SourceError extends Error {}
 class UnavailableError extends SourceError {}
 async function readRemote(path){
@@ -34,7 +36,7 @@ async function readRemote(path){
   const controller=new AbortController();
   const timer=setTimeout(()=>controller.abort(),4000);
   try{
-   const res=await fetch(url,{redirect:'error',signal:controller.signal,headers:{'Accept':accept,'User-Agent':'MultiverseLivingWorld-Telegram/1.0.4'}});
+   const res=await fetch(url,{redirect:'error',signal:controller.signal,headers:{'Accept':accept,'User-Agent':'MultiverseLivingWorld-Telegram/'+RELEASE.version}});
    if(!res.ok){errors.push(name+' HTTP '+res.status);continue;}
    const b=await res.arrayBuffer();
    if(b.byteLength>250000)throw new SourceError('слишком большой файл: '+SOURCE_FILES[path]);
@@ -46,12 +48,12 @@ async function readRemote(path){
  }
  throw new UnavailableError(SOURCE_FILES[path]+': '+errors.join('; '));
 }
-const manifestValid=m=>m.engine_id==='multiverse-living-world-engine'&&m.channel==='stable'&&/^\d+\.\d+\.\d+$/.test(m.version);
-const installedManifestValid=m=>manifestValid(m)&&m.version==='1.0.4'&&m.package==='releases/v1.0.4/engine.md'&&m.config==='releases/v1.0.4/config.json'&&m.sha256===ENGINE_HASH&&m.config_sha256===CONFIG_HASH&&m.core_lock===true;
+const manifestValid=m=>m.engine_id==='multiverse-living-world-engine'&&m.channel==='stable'&&validVersion(m.version);
+const installedManifestValid=m=>manifestValid(m)&&m.version===RELEASE.version&&m.package===RELEASE_PATH+'engine.md'&&m.config===RELEASE_PATH+'config.json'&&m.sha256===ENGINE_HASH&&m.config_sha256===CONFIG_HASH&&m.core_lock===true;
 async function verifyBytes(rules,config){
  if(await hexHash(rules)!==ENGINE_HASH||await hexHash(config)!==CONFIG_HASH)return 'Ошибка целостности пакета. Версия не изменена.';
  const cfg=JSON.parse(new TextDecoder().decode(config));
- if(cfg.modules.length!==9||cfg.modules.reduce((n,x)=>n+Object.keys(x.parameters).length,0)!==160)return 'Конфликт конфигурации. Версия не изменена.';
+ if(cfg.modules.length!==RELEASE.modules||cfg.modules.reduce((n,x)=>n+Object.keys(x.parameters).length,0)!==RELEASE.parameters)return 'Конфликт конфигурации. Версия не изменена.';
  return null;
 }
 const unpack=(bundle,key)=>Uint8Array.from(atob(bundle[key]),c=>c.charCodeAt(0));
@@ -69,15 +71,23 @@ export async function stableStatus(){
  try{
   const m=JSON.parse(new TextDecoder().decode(await readRemote('channels/stable.json')));
   if(!manifestValid(m))return 'Манифест Stable не прошёл проверку. Версия не изменена.';
-  if(m.version!=='1.0.4')return 'Stable: V'+m.version+'. Переход пока не поддержан Telegram-адаптером. Текущая версия сохранена.';
+  if(m.version!==RELEASE.version)return 'Stable: V'+m.version+'. Переход пока не поддержан Telegram-адаптером. Текущая версия сохранена.';
   if(!installedManifestValid(m))return 'Конфликт манифеста. Версия не изменена.';
   const [rules,config]=await Promise.all([readRemote(m.package),readRemote(m.config)]);
   const error=await verifyBytes(rules,config);if(error)return error;
-  return 'V1.0.4 · Stable — актуальная версия, целостность проверена.';
+  return VERSION+' · Stable — актуальная версия, целостность проверена.';
  }catch(e){
   if(e instanceof UnavailableError)return installedStableStatus();
-  return e instanceof SourceError?'Не удалось безопасно прочитать Stable. Версия не изменена.':'Не удалось обработать файлы Stable. Сохраняется V1.0.4.';
+  return e instanceof SourceError?'Не удалось безопасно прочитать Stable. Версия не изменена.':'Не удалось обработать файлы Stable. Сохраняется '+VERSION+'.';
  }
+}
+const buildChannel=unpackJSON(bundledStable,'channel');
+async function verifiedInstalled(){
+ try{return installedManifestValid(unpackJSON(bundledStable,'manifest'))&&!await verifyBytes(unpack(bundledStable,'rules'),unpack(bundledStable,'config'));}catch{return false}
+}
+async function buildStatus(){
+ if(!await verifiedInstalled())return 'Ошибка целостности установленного пакета. Версия не изменена.';
+ return VERSION+' · Stable — установленный пакет проверен.\nStable на момент сборки: V'+buildChannel.version+(buildChannel.version!==RELEASE.version?' · адаптация ещё не готова.':'.');
 }
 const header=(title)=>'🌌 MULTIVERSE LIVING WORLD\n'+VERSION+'\n━━━━━━━━━━━━━━━━━━━━━━\n'+title+'\n\n';
 const clean=(s)=>String(s??'').trim();
@@ -101,7 +111,7 @@ async function persist(db,id,row,s){
  const r=await db.prepare('UPDATE mlw_players_v1 SET rev=rev+1,state=? WHERE telegram_id=? AND rev=?').bind(JSON.stringify(s),id,row.rev).run();
  return r.meta.changes===1?{rev:row.rev+1,s}:null;
 }
-export async function onGameUpdate(env,update,telegram){
+export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPackage=verifiedInstalled}={}){
  const cb=update.callback_query,msg=cb?.message||update.message;
  if(msg?.chat?.type!=='private')return;
  const actor=cb?.from?.id??msg.from?.id;
@@ -123,7 +133,7 @@ export async function onGameUpdate(env,update,telegram){
  if(command==='/repository')return send(REPO);
  if(command==='/changelog')return send(REPO+'/blob/main/CHANGELOG.md');
  if(command==='/channel')return send('Stable');
- if(command==='/rules')return send('🔒 Системные правила неизменяемы. 9 модулей, 160 параметров, 48 официальных команд.\n'+REPO+'/blob/main/releases/v1.0.4/engine.md');
+ if(command==='/rules')return send('🔒 Системные правила неизменяемы. '+RELEASE.modules+' модулей, '+RELEASE.parameters+' параметров, 48 официальных команд.\n'+REPO+'/blob/main/'+RELEASE_PATH+'engine.md');
  if(command==='/privacy')return send(PRIVACY);
  await env.DB.prepare(CREATE).run();
  let row=await get(env.DB,id);
@@ -153,17 +163,47 @@ export async function onGameUpdate(env,update,telegram){
  const section=()=>display(header('РЕИНКАРНАЦИЯ · '+(row.s.section+1)+'/8 — '+SECTION[row.s.section][0])+SECTION[row.s.section][1]+'\n\n'+(row.s.profile[row.s.section]?'Сохранено: '+row.s.profile[row.s.section]+'\n\n':'')+'Отправь ответ одним сообщением.',[...(row.s.section>=2?[['Пропустить','skip_section']]:[]),...(row.s.section>0?[['Назад','prev_section']]:[]),...BACK]);
  const preview=()=>display(header('ПРОФИЛЬ ПЕРСОНАЖА')+review(row.s)+'\n\nПрофиль не запускает историю. Проверка совместимости сил и мира будет доступна на следующем этапе.',[['Подтвердить анкету','confirm_profile'],['Изменить анкету','edit_profile'],...BACK]);
  const settings=()=>display(header('НАСТРОЙКИ')+'Личные настройки. Ядро защищено CORE LOCK.',[...Object.entries(PREFERENCES).map(([k,v])=>[v,'pref:'+k]),['Обновления','update_settings'],['Системные правила','rules'],['Конфиденциальность и удаление','privacy'],...BACK]);
- const archive=()=>display(header('АРХИВ')+(row.s.saves.length?row.s.saves.map((v,i)=>(i+1)+'. '+v.at+' · '+(profileInfo(v).name||'Анкета')).join('\n'):'Нет сохранений.')+'\nСнимки пока содержат анкету и личные настройки.',[['Создать сохранение','save'],...row.s.saves.map((v,i)=>['Загрузить №'+(i+1),'load:'+i]),['Экспортировать данные','export'],...BACK]);
+ const archive=()=>display(header('АРХИВ')+(row.s.saves.length?row.s.saves.map((v,i)=>(i+1)+'. '+v.at+' · '+(profileInfo(v).name||'Анкета')).join('\n'):'Нет сохранений.')+'\nСнимки пока содержат анкету и личные настройки.\nКопии перед обновлениями: '+(row.s.migrationBackups?.length||0)+'/5.',[['Создать сохранение','save'],...(row.s.migrationBackups?.length?[['Удалить старейшую резервную копию','prune_backup']]:[]),...row.s.saves.map((v,i)=>['Загрузить №'+(i+1),'load:'+i]),['Экспортировать данные','export'],...BACK]);
  const modes={auto:'Автоматический',semi:'Полуавтоматический',manual:'Ручной'};
- const updates=()=>display(header('ОБНОВЛЕНИЯ')+'Канал: Stable\nИсточник GitHub: '+(row.s.sourceConsent?'✅ Разрешён':'🔒 Не разрешён')+'\nРежим: '+(modes[row.s.updateMode]||modes.auto)+'\n'+(row.s.lastUpdate||'Проверка не проводилась')+'\nАвтоматическая миграция новых версий пока не реализована.',[...(!row.s.sourceConsent?[['Разрешить источник GitHub','source_yes']]:[]),...Object.entries(modes).map(([k,v])=>[(row.s.updateMode===k?'✓ ':'')+v,'mode:'+k]),['Проверить обновления','update'],...BACK]);
+ const updates=()=>display(header('ОБНОВЛЕНИЯ')+'Канал: Stable\nВерсия игрока: '+row.s.engine+'\nИсточник GitHub: '+(row.s.sourceConsent?'✅ Разрешён':'🔒 Не разрешён')+'\nStable при сборке: V'+buildChannel.version+'\nРежим: '+(modes[row.s.updateMode]||modes.auto)+'\nУведомления: '+(row.s.releaseNotifications?'Включены':'Выключены')+'\n'+(row.s.lastUpdate||'Проверка не проводилась')+'\nСовместимые версии — по выбранному режиму. MAJOR и обязательные миграции — только после подтверждения. Перед переносом создаётся резервная копия.',[...(!row.s.sourceConsent?[['Разрешить источник GitHub','source_yes']]:[]),...Object.entries(modes).map(([k,v])=>[(row.s.updateMode===k?'✓ ':'')+v,'mode:'+k]),[row.s.releaseNotifications?'Выключить уведомления':'Включить уведомления','notify_toggle'],['Проверить обновления','update'],...(row.s.engine!=='V'+release.version?[['Перейти к обновлению','migrate']]:[]),...BACK]);
  // Buttons that change persistent state are revision-bound: old menus cannot overwrite new data.
  if(cb&&revision!==row.s.session+'.'+row.rev)return display('Меню устарело. Открой /menu.');
  let a=action;
- if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'profile','/save':'save','/quicksave':'save','/checkpoint':'save','/backup':'save','/export':'export','/memory':'memory','/update':'update','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
+ if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'profile','/save':'save','/quicksave':'save','/checkpoint':'save','/backup':'save','/export':'export','/memory':'memory','/update':'update','/migrate':'migrate','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
+ // All migrations are revision-checked and committed with the backup in the same row.
+ const apply=a==='apply_update:'+release.version;
+ if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
+ const explicit=['update','migrate'].includes(a)||apply;
+ const decision=migrationDecision(s,release,explicit);
+ const safeActions=['menu','settings','update_settings','archive','export','memory','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility'];
+ const safe=safeActions.includes(a)||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
+ const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
+ if(decision!=='current'){
+  if(decision==='auto'&&(!safe||a==='menu'||explicit)||decision==='confirm'&&apply){
+   if(!await verifyPackage())return display('Обновление заблокировано: пакет не проверен. Данные не изменены.',[['Обновления','update_settings'],['Экспорт','export']]);
+   let next;try{next=migratePlayer(s,release,apply)}catch{return display('Переход пока заблокирован. Резервные копии и данные сохранены. Если их пять, экспортируй данные и освободи место в архиве.',[['Экспорт','export'],['Архив','archive'],['Обновления','update_settings']]);}
+   if(!await change(next))return;
+   return display('✅ Обновление до V'+release.version+' завершено.\nРезервная копия создана. Анкета, настройки и сохранения сохранены. История не запущена.',[['Продолжить в меню','menu'],['Обновления','update_settings']]);
+  }
+  if(decision==='confirm'&&(explicit||!safe||(a==='menu'&&s.seenRelease!==release.version))){
+   if(a==='menu'&&s.seenRelease!==release.version){if(!await change({...s,seenRelease:release.version}))return;}
+   return offered();
+  }
+  if(explicit||!safe){
+   if(decision==='source')return display('Сначала разреши источник GitHub. Переход не выполнен.',[['Разрешить','source_yes'],['Экспорт','export']]);
+   if(decision==='deferred')return display('Новая версия доступна. Выбран ручной режим.',[['Проверить обновления','update'],['Экспорт','export']]);
+   return display('Для этой версии нет проверенного пути миграции. Данные сохранены.',[['Обновления','update_settings'],['Экспорт','export']]);
+  }
+ }
+ if(apply||a==='migrate')return display('Нет доступной миграции.',[['Обновления','update_settings']]);
  if(a==='menu'||a==='continue'){
-  if(s.sourceConsent){const result=await stableStatus();if(result!==s.lastUpdate){if(!await change({...s,lastUpdate:result,screen:'menu'}))return;}else if(s.screen!=='menu'&&!await change({...s,screen:'menu'}))return;
-   if(!result.includes('актуальная версия')&&!result.includes('целостность установленного пакета проверена'))await display(result);
-  }else if(s.screen!=='menu'&&!await change({...s,screen:'menu'}))return;
+  if(s.sourceConsent&&s.updateMode!=='manual'&&validVersion(s.engine?.replace(/^V/,''))&&compareVersions(buildChannel.version,s.engine.replace(/^V/,''))>0&&buildChannel.version!==release.version&&s.seenChannelVersion!==buildChannel.version){
+   if(!await change({...s,seenChannelVersion:buildChannel.version,lastUpdate:await buildStatus(),screen:'menu'}))return;
+   await display('Доступен Stable V'+buildChannel.version+'. Telegram-адаптер пока не готов к переходу.');
+   return menu();
+  }
+  if(s.sourceConsent&&s.updateMode!=='manual'&&!s.lastUpdate){const result=await buildStatus();if(!await change({...s,lastUpdate:result,screen:'menu'}))return;}
+  else if(s.screen!=='menu'&&!await change({...s,screen:'menu'}))return;
   if(a==='continue')await display('Нет активной истории. Анкета доступна через «Новая реинкарнация».');
   return menu();
  }
@@ -189,6 +229,8 @@ export async function onGameUpdate(env,update,telegram){
   return n===8?preview():section();
  }
  if(a==='archive')return archive();
+ if(a==='prune_backup')return display('Удалить только старейшую резервную копию обновления? Сначала экспортируй данные. Текущая анкета и обычные сохранения останутся.',[['Экспорт','export'],['Подтвердить удаление','prune_backup_confirm'],...BACK]);
+ if(a==='prune_backup_confirm'){if(!s.migrationBackups?.length)return archive();if(!await change({...s,migrationBackups:s.migrationBackups.slice(1)}))return;return archive();}
  if(a==='save'){
   if(s.saves.length>=5)return display('Достигнут лимит 5 снимков предварительной анкеты. Экспортируй данные. Новые снимки пока не создаются.',BACK);
   const snapshot={at:new Date().toISOString(),profile:[...s.profile],settings:{...s.settings},confirmed:s.confirmed,section:s.section,engine:s.engine};
@@ -231,6 +273,10 @@ export async function onGameUpdate(env,update,telegram){
   return updates();
  }
  if(a==='update_settings')return updates();
+ if(a==='notify_toggle'){
+  if(!s.sourceConsent&&!s.releaseNotifications)return display('Для уведомлений сначала разреши источник GitHub.',[['Разрешить','source_yes'],['Обновления','update_settings']]);
+  if(!await change({...s,releaseNotifications:!s.releaseNotifications}))return;return updates();
+ }
  if(a.startsWith('mode:')&&['auto','semi','manual'].includes(a.slice(5))){
   if(!await change({...s,updateMode:a.slice(5)}))return;return updates();
  }
@@ -246,11 +292,31 @@ export async function onGameUpdate(env,update,telegram){
   const r=await env.DB.prepare('DELETE FROM mlw_players_v1 WHERE telegram_id=? AND rev=?').bind(id,row.rev).run();
   return send(r.meta.changes===1?'Активные игровые данные удалены, согласие отозвано. /start — новое согласие. Сообщения в Telegram и резервные копии провайдеров удаляются отдельно.':'Состояние изменилось. Повтори запрос.');
  }
- if(a==='rules')return display('🔒 9 модулей · 160 параметров · 48 команд\n'+REPO+'/blob/main/releases/v1.0.4/engine.md',BACK);
+ if(a==='rules')return display('🔒 9 модулей · 160 параметров · 48 команд\n'+REPO+'/blob/main/'+RELEASE_PATH+'engine.md',BACK);
  if(a==='help')return display(header('РУКОВОДСТВО')+'Доступно сейчас: /menu /new /profile /settings /save /saves /export /memory /update /version /rules /privacy /delete_data.\n\nПолный официальный справочник: '+REPO+'/blob/main/engine/commands.md\nОстальные игровые команды будут подключены позже.',BACK);
  if(a==='admin')return display(header('АДМИНИСТРАТОР МУЛЬТИВСЕЛЕННОЙ')+'Связь появится после подключения игрового повествования. Поддержка: '+REPO+'/issues',BACK);
  if(a==='compatibility')return display('Проверка законов выбранного мира будет подключена до запуска истории. Пока проверяются только обязательные поля анкеты.',BACK);
  if(a==='releases')return display(REPO+'/tree/main/releases',BACK);
  if(command&&COMMANDS.includes(command.slice(1)))return display('Команда пока недоступна в Telegram-версии. История не запущена.',BACK);
  return display('Открой /menu или /new. История не запущена.',BACK);
+}
+
+export async function notifyReleases(env,telegram,{release=RELEASE,channel=buildChannel,verifyPackage=verifiedInstalled}={}){
+ if(!env.TELEGRAM_BOT_TOKEN||!validVersion(channel.version)||!await verifyPackage())return;
+ // Nothing to announce in the initial release; avoid recurring scans.
+ if(channel.version===release.version&&!release.transitions.length)return;
+ await env.DB.prepare(CREATE).run();
+ const target=channel.version;
+ const {results}=await env.DB.prepare("SELECT telegram_id, rev, state FROM mlw_players_v1 WHERE json_extract(state,'$.releaseNotifications')=1 AND json_extract(state,'$.sourceConsent')=1 AND json_extract(state,'$.engine')<>? AND COALESCE(json_extract(state,'$.notifiedVersion'),'')<>? ORDER BY telegram_id LIMIT 20").bind('V'+target,target).all();
+ for(const item of results){
+  const s=JSON.parse(item.state);
+  const current=s.engine?.replace(/^V/,'');
+  if(!validVersion(current)||compareVersions(current,target)>=0||!s.consentAt)continue;
+  const claim=await persist(env.DB,item.telegram_id,{rev:Number(item.rev),s},{...s,notifiedVersion:target});
+  if(!claim)continue;
+  // Claim before sending: avoid duplicate delivery on retries or overlapping cron ticks.
+  const freshRow=await get(env.DB,item.telegram_id);
+  if(!freshRow?.s.releaseNotifications||!freshRow.s.sourceConsent||freshRow.s.session!==s.session)continue;
+  try{await telegram(env,'sendMessage',{chat_id:Number(item.telegram_id),text:'🌌 MULTIVERSE LIVING WORLD\nНовая версия Stable: V'+target+'. '+(target===release.version?'Открой /update, чтобы проверить доступный перенос.':'Telegram-адаптер ещё не готов к переходу.')+' История не запущена.'});}catch{/* next interaction still shows the available update; no repeated push */}
+ }
 }

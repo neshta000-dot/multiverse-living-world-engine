@@ -6,6 +6,7 @@
   "preview_urls": false,
   "keep_vars": true,
   "observability": { "enabled": false },
+  "triggers": {"crons": ["*/15 * * * *"]},
   "ai": { "binding": "AI" },
   "d1_databases": [
     {
