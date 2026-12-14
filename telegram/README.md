@@ -27,3 +27,23 @@ npm test (Node.js 24+) сначала запускает build-stable.js, кот
 - В той же атомарной записи D1 создаётся резервная копия полного игрового состояния перед переносом. Обычные сохранения остаются. До пяти миграционных копий; при заполнении переход блокируется, пока игрок не экспортирует данные и явно не удалит старейшую копию в архиве. Копии входят в экспорт и удаляются вместе с записью по /delete_data.
 - Уведомления в чате показываются при следующем взаимодействии. Отдельно игрок может включить фоновые уведомления в «Обновлениях»; по умолчанию они выключены. Cron `*/15 * * * *` проверяет локальный манифест сборки и отправляет до 20 уведомлений за цикл только согласившимся игрокам; один раз на версию. Доставка не гарантирована (Telegram может быть недоступен, бот заблокирован); при ошибке сообщение не повторяется автоматически. Не используется для запуска сюжета.
 - Тесты используют синтетические будущие версии исключительно в локальной SQLite, проверяют автоматический и ручной переход, подтверждение MAJOR, устаревшие кнопки, отсутствие миграции при повреждённом пакете, сохранение анкеты и снимков, подписку и защиту от повторной отправки. Настоящих сообщений игрокам при тестах нет.
+
+### Persistent memory (Telegram adapter, V1.0.4)
+Consent-gated D1 player state now contains the eight memory layers required by
+the official memory schema. Confirmed profile entries are versioned statements
+(`reported`), not in-world events. Older rows are initialized from confirmed
+profile fields only; no missing facts, NPCs, dates or chronology are invented.
+`/memory`, `/journal`, `/timeline`, `/npc`, `/relations`, `/world`,
+`/recap`, `/consistency`, and `/correct` expose pregame views.
+`/save` and `/checkpoint` require confirmation and atomically store memory
+with the snapshot. Restore requires confirmation; existing legacy snapshots
+without memory are reconstructed as drafts. `/export` requires choosing public
+or full draft JSON; public output excludes hidden records, NPC private knowledge,
+internal metadata and nested backups. Full output may contain spoilers.
+The draft export is not an active-story WORLD_MEMORY.json.
+Deleting consent removes the active player row including its snapshots.
+A conservative 1.2 MB serialized row limit rejects writes without mutating state;
+five snapshot and five migration-backup limits remain. No automatic pruning of
+memory records. A future active-story coordinator must persist recordTurn output
+and complete checkpoints atomically; currently it is only exercised in tests.
+No story generation, time progression or NPC simulation is enabled.

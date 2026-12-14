@@ -1,3 +1,4 @@
+import {newMemory,indexProfile,appendRecord,publicMemory,setNpcKnowledge,npcContext,recordTurn,markCheckpoint} from './memory.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -64,11 +65,14 @@ test('secure setup; consent, profile, snapshots, isolation, deletion, and no aut
   for(let n=2;n<8;n++)await click(123,button('skip_section'));
   assert.match(last().text,/ПРОФИЛЬ ПЕРСОНАЖА/);
   await click(123,button('confirm_profile'));assert.equal(row(123).confirmed,true);assert.match(last().text,/запуск истории пока недоступны/);
-  await msg(123,'/save');assert.equal(row(123).saves.length,1);
-  await msg(123,'/export');const exportForm=log.at(-1)[1];assert.equal(exportForm.get('chat_id'),'123');assert.equal(JSON.parse(await exportForm.get('document').text()).profile[0],'Алекс | 21 | Характер спокойный');
+  await msg(123,'/memory');assert.match(last().text,/Факты анкеты: 2/);assert.equal(row(123).memory.significant_turns,0);
+  await msg(123,'/save');assert.equal(row(123).saves.length,0);await click(123,button('save_full'));assert.equal(row(123).saves.length,1);assert.deepEqual(row(123).saves[0].memory,row(123).memory);
+  await msg(123,'/checkpoint');await click(123,button('checkpoint_full'));assert.equal(row(123).memory.checkpoints.length,1);assert.equal(row(123).memory.significant_turns,0);
+  await msg(123,'/export');await click(123,button('export_public'));const exportForm=log.at(-1)[1];assert.equal(exportForm.get('chat_id'),'123');assert.equal(JSON.parse(await exportForm.get('document').text()).profile[0],'Алекс | 21 | Характер спокойный');
   await click(124,'consent~0');assert.equal(row(124).profile[0],null);
-  await msg(124,'/profile');assert.doesNotMatch(last().text,/Алекс/);
+  await msg(124,'/memory');assert.match(last().text,/Факты анкеты: 0/);await msg(124,'/profile');assert.doesNotMatch(last().text,/Алекс/);
   await msg(123,'/settings');await click(123,button('pref:language'));await msg(123,'Українська');assert.equal(row(123).settings.language,'Русский');await click(123,button('pref_confirm'));assert.equal(row(123).settings.language,'Українська');
+  await msg(123,'/saves');await click(123,button('load:0'));await click(123,button('restore:0'));assert.equal(row(123).confirmed,true);assert.equal(row(123).settings.language,'Русский');assert.equal(row(123).memory.checkpoints.length,0);
   await msg(123,'/delete_data');await click(123,button('delete_confirm'));await click(123,button('delete_execute'));assert.equal(state(123),undefined);assert.ok(state(124));
   await msg(123,'/start');assert.equal(state(123),undefined);
   assert.equal((await worker.fetch(new Request('https://untrusted.example/setup'),env)).status,404);
@@ -203,4 +207,28 @@ test('Telegram migration integration: auto, major confirm, stale target, manual,
   await msg(1,'/archive',future());await click(1,button('prune_backup'),future());
   await click(1,button('prune_backup_confirm'),future());assert.equal(state(1).migrationBackups.length,0);assert.equal(state(1).saves.length,1);
  }finally{DB.sql.close()}
+});
+
+test('structured memory: versioned facts, privacy, isolated NPC knowledge, lossless archive and checkpoint threshold',()=>{
+ let m=indexProfile(newMemory(),['A | 21','World']);
+ m=indexProfile(m,['B | 21','World']);
+ assert.equal(m.facts.length,3);assert.equal(m.facts.at(-1).version,2);assert.equal(m.significant_turns,0);
+ const rec=(id,text,visibility='player',refs=[])=>({id,version:1,game_time:null,text,status:'observed',visibility,refs});
+ m=appendRecord(m,'hidden_records',rec('secret','secret contents','hidden'));
+ m=appendRecord(m,'world_memory',rec('visible','known world','player',['secret']));
+ m=setNpcKnowledge(m,'npc_A',['secret']);m=setNpcKnowledge(m,'npc_B',['visible']);
+ assert.equal(npcContext(m,'npc_A')[0].text,'secret contents');assert.equal(npcContext(m,'npc_B')[0].id,'visible');assert.deepEqual(npcContext(m,'unknown'),[]);
+ const pub=JSON.stringify(publicMemory(m));assert.doesNotMatch(pub,/secret contents|npc_A|"secret"/);assert.match(pub,/known world/);
+ assert.throws(()=>appendRecord(m,'facts',rec('secret','public')),/version or reference/);
+ assert.throws(()=>appendRecord(m,'recent',rec('x','x','player',['missing'])),/version or reference/);
+ assert.throws(()=>recordTurn({memory:m},[],{gameTime:'1'}),/No active story/);
+ let due;
+ for(let i=1;i<=32;i++){
+  const t=recordTurn({storyStatus:'active',story_id:'synthetic',memory:m},[{layer:'recent',record:rec('E'+i,'test event')}],{gameTime:'synthetic '+i});
+  m=t.memory;due=t.checkpointDue;
+  if(i===11)assert.deepEqual(due,[]);
+  if(i===12)assert.deepEqual(due,['12 significant turns']);
+ }
+ assert.equal(m.significant_turns,32);assert.equal(m.recent.length,24);assert.equal(m.archive.flatMap(x=>x.records).length,8);
+ assert.equal(m.last_checkpoint_turn,0);m=markCheckpoint(m,due);assert.equal(m.last_checkpoint_turn,32);assert.equal(m.checkpoints[0].complete,true);
 });

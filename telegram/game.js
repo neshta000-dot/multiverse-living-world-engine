@@ -1,4 +1,5 @@
 // Telegram onboarding and persistent player drafts. No narrative generation in this stage.
+import {newMemory,memoryFor,indexProfile,publicMemory,markCheckpoint,exportDraft} from './memory.js';
 import bundledStable from './stable-bundle.js';
 import {RELEASE,migrationDecision,migratePlayer,validVersion,compareVersions} from './release-policy.js';
 export const VERSION='V'+RELEASE.version;
@@ -22,9 +23,9 @@ const MENU=[['✨ Новая реинкарнация','new'],['🌐 Катал�
 const PREFERENCES={language:'Язык',style:'Стиль повествования',answer_length:'Длина ответа',content_limits:'Ограничения содержания',genre:'Жанр',atmosphere:'Атмосфера',illustrations:'Иллюстрации',notification_preferences:'Уведомления',interface_preferences:'Интерфейс',reincarnation_preferences:'Предпочтения реинкарнации'};
 const COMMANDS='status profile skills inventory equipment relations world location time timeline npc quests journal recap skip pause continue save quicksave load saves checkpoint export archive memory menu settings help admin consistency correct restart ooc style rules new update version changelog rollback channel update-settings update-status backup migrate compatibility releases repository'.split(' ');
 const BACK=[['0. Главное меню','menu']];
-const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки и сохранения, отдельно для каждого игрока. В будущих игровых сценах текст будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Уведомления о релизах вне чата выключены по умолчанию; их можно включить или выключить в разделе обновлений. Перед миграцией сохраняется полная копия игровых данных. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Без согласия данные игры не сохраняются.';
+const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки, долговременную игровую память и сохранения, отдельно для каждого игрока. В будущих игровых сценах текст будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Уведомления о релизах вне чата выключены по умолчанию; их можно включить или выключить в разделе обновлений. Перед миграцией сохраняется полная копия игровых данных. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Без согласия данные игры не сохраняются.';
 const CREATE='CREATE TABLE IF NOT EXISTS mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)';
-const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null,releaseNotifications:false,migrationBackups:[]});
+const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null,releaseNotifications:false,migrationBackups:[],memory:newMemory()});
 async function hexHash(buf){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)),b=>b.toString(16).padStart(2,'0')).join('')}
 const SOURCE_FILES={'channels/stable.json':'манифест Stable',[RELEASE_PATH+'engine.md']:'правила',[RELEASE_PATH+'config.json']:'конфигурация'};
 class SourceError extends Error {}
@@ -108,6 +109,7 @@ async function get(db,id){
  return row?{rev:Number(row.rev),s:JSON.parse(row.state)}:null;
 }
 async function persist(db,id,row,s){
+ if(new TextEncoder().encode(JSON.stringify(s)).length>1200000)return null;
  const r=await db.prepare('UPDATE mlw_players_v1 SET rev=rev+1,state=? WHERE telegram_id=? AND rev=?').bind(JSON.stringify(s),id,row.rev).run();
  return r.meta.changes===1?{rev:row.rev+1,s}:null;
 }
@@ -152,7 +154,9 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(Number.isSafeInteger(update.update_id)&&s.recentUpdateIds?.includes(update.update_id))return;
  const display=(t,b=[])=>send(t,b,row.s.session+'.'+row.rev);
  const change=async(next)=>{
-  const r=await persist(env.DB,id,row,{...next,recentUpdateIds:[...(row.s.recentUpdateIds||[]),...(Number.isSafeInteger(update.update_id)?[update.update_id]:[])].slice(-32)});
+  const candidate={...next,memory:next.memory||memoryFor(row.s),recentUpdateIds:[...(row.s.recentUpdateIds||[]),...(Number.isSafeInteger(update.update_id)?[update.update_id]:[])].slice(-32)};
+  if(new TextEncoder().encode(JSON.stringify(candidate)).length>1200000){await send('Лимит серверного снимка достигнут. Новые данные не записаны. Используй /export.');return false}
+  const r=await persist(env.DB,id,row,candidate);
   if(!r){await send('Другой запрос уже изменил состояние. Открой /menu и повтори действие.');return false}
   row=r;return true;
  };
@@ -162,20 +166,20 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  };
  const section=()=>display(header('РЕИНКАРНАЦИЯ · '+(row.s.section+1)+'/8 — '+SECTION[row.s.section][0])+SECTION[row.s.section][1]+'\n\n'+(row.s.profile[row.s.section]?'Сохранено: '+row.s.profile[row.s.section]+'\n\n':'')+'Отправь ответ одним сообщением.',[...(row.s.section>=2?[['Пропустить','skip_section']]:[]),...(row.s.section>0?[['Назад','prev_section']]:[]),...BACK]);
  const preview=()=>display(header('ПРОФИЛЬ ПЕРСОНАЖА')+review(row.s)+'\n\nПрофиль не запускает историю. Проверка совместимости сил и мира будет доступна на следующем этапе.',[['Подтвердить анкету','confirm_profile'],['Изменить анкету','edit_profile'],...BACK]);
- const settings=()=>display(header('НАСТРОЙКИ')+'Личные настройки. Ядро защищено CORE LOCK.',[...Object.entries(PREFERENCES).map(([k,v])=>[v,'pref:'+k]),['Обновления','update_settings'],['Системные правила','rules'],['Конфиденциальность и удаление','privacy'],...BACK]);
- const archive=()=>display(header('АРХИВ')+(row.s.saves.length?row.s.saves.map((v,i)=>(i+1)+'. '+v.at+' · '+(profileInfo(v).name||'Анкета')).join('\n'):'Нет сохранений.')+'\nСнимки пока содержат анкету и личные настройки.\nКопии перед обновлениями: '+(row.s.migrationBackups?.length||0)+'/5.',[['Создать сохранение','save'],...(row.s.migrationBackups?.length?[['Удалить старейшую резервную копию','prune_backup']]:[]),...row.s.saves.map((v,i)=>['Загрузить №'+(i+1),'load:'+i]),['Экспортировать данные','export'],...BACK]);
+ const settings=()=>display(header('НАСТРОЙКИ')+'Личные настройки. Ядро защищено CORE LOCK.',[...Object.entries(PREFERENCES).map(([k,v])=>[v,'pref:'+k]),['Обновления','update_settings'],['Системные правила','rules'],['Долговременная память','memory'],['Конфиденциальность и удаление','privacy'],...BACK]);
+ const archive=()=>display(header('АРХИВ')+(row.s.saves.length?row.s.saves.map((v,i)=>(i+1)+'. '+v.at+' · '+(profileInfo(v).name||'Анкета')).join('\n'):'Нет сохранений.')+'\nНовые снимки содержат анкету, настройки и память. Старые снимки могут содержать только анкету.\nКопии перед обновлениями: '+(row.s.migrationBackups?.length||0)+'/5.',[['Создать сохранение','save'],...(row.s.migrationBackups?.length?[['Удалить старейшую резервную копию','prune_backup']]:[]),...row.s.saves.map((v,i)=>['Загрузить №'+(i+1),'load:'+i]),['Экспортировать данные','export'],...BACK]);
  const modes={auto:'Автоматический',semi:'Полуавтоматический',manual:'Ручной'};
  const updates=()=>display(header('ОБНОВЛЕНИЯ')+'Канал: Stable\nВерсия игрока: '+row.s.engine+'\nИсточник GitHub: '+(row.s.sourceConsent?'✅ Разрешён':'🔒 Не разрешён')+'\nStable при сборке: V'+buildChannel.version+'\nРежим: '+(modes[row.s.updateMode]||modes.auto)+'\nУведомления: '+(row.s.releaseNotifications?'Включены':'Выключены')+'\n'+(row.s.lastUpdate||'Проверка не проводилась')+'\nСовместимые версии — по выбранному режиму. MAJOR и обязательные миграции — только после подтверждения. Перед переносом создаётся резервная копия.',[...(!row.s.sourceConsent?[['Разрешить источник GitHub','source_yes']]:[]),...Object.entries(modes).map(([k,v])=>[(row.s.updateMode===k?'✓ ':'')+v,'mode:'+k]),[row.s.releaseNotifications?'Выключить уведомления':'Включить уведомления','notify_toggle'],['Проверить обновления','update'],...(row.s.engine!=='V'+release.version?[['Перейти к обновлению','migrate']]:[]),...BACK]);
  // Buttons that change persistent state are revision-bound: old menus cannot overwrite new data.
  if(cb&&revision!==row.s.session+'.'+row.rev)return display('Меню устарело. Открой /menu.');
  let a=action;
- if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'profile','/save':'save','/quicksave':'save','/checkpoint':'save','/backup':'save','/export':'export','/memory':'memory','/update':'update','/migrate':'migrate','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
+ if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'profile','/save':'save','/quicksave':'save','/checkpoint':'checkpoint','/backup':'save','/export':'export','/memory':'memory','/timeline':'timeline','/journal':'journal','/npc':'npc','/relations':'relations','/world':'world','/recap':'recap','/consistency':'consistency','/correct':'correct','/update':'update','/migrate':'migrate','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
  // All migrations are revision-checked and committed with the backup in the same row.
  const apply=a==='apply_update:'+release.version;
  if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
  const explicit=['update','migrate'].includes(a)||apply;
  const decision=migrationDecision(s,release,explicit);
- const safeActions=['menu','settings','update_settings','archive','export','memory','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility'];
+ const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility'];
  const safe=safeActions.includes(a)||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
  const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
  if(decision!=='current'){
@@ -216,7 +220,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a==='profile'){if(validSection(0,clean(s.profile[0]))&&validSection(1,clean(s.profile[1]))&&s.screen!=='review'&&!s.confirmed){if(!await change({...s,screen:'review'}))return;}return preview();}
  if(a==='confirm_profile'){
   if(s.screen!=='review'||!validSection(0,clean(s.profile[0]))||!validSection(1,clean(s.profile[1])))return display('Сначала заполни обязательные поля и открой предварительный просмотр.',[['Анкета','new'],...BACK]);
-  if(!await change({...s,confirmed:true,screen:'menu'}))return;
+  if(!await change({...s,confirmed:true,screen:'menu',memory:indexProfile(memoryFor(s),s.profile)}))return;
   return display(header('РЕИНКАРНАЦИЯ')+'Анкета подтверждена и сохранена. Совместимость и запуск истории пока недоступны.',BACK);
  }
  if(a==='prev_section'||a==='skip_section'||(!a&&!command&&s.screen==='draft')){
@@ -231,26 +235,46 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a==='archive')return archive();
  if(a==='prune_backup')return display('Удалить только старейшую резервную копию обновления? Сначала экспортируй данные. Текущая анкета и обычные сохранения останутся.',[['Экспорт','export'],['Подтвердить удаление','prune_backup_confirm'],...BACK]);
  if(a==='prune_backup_confirm'){if(!s.migrationBackups?.length)return archive();if(!await change({...s,migrationBackups:s.migrationBackups.slice(1)}))return;return archive();}
- if(a==='save'){
+ if(a==='save'||a==='checkpoint')return display('Создать полную серверную копию анкеты и памяти? В будущем она может содержать скрытые сведения; копия остаётся на сервере. Для файла без спойлеров используй /export.',[['Подтвердить полную копию',a==='checkpoint'?'checkpoint_full':'save_full'],...BACK]);
+ if(a==='save_full'||a==='checkpoint_full'){
   if(s.saves.length>=5)return display('Достигнут лимит 5 снимков предварительной анкеты. Экспортируй данные. Новые снимки пока не создаются.',BACK);
-  const snapshot={at:new Date().toISOString(),profile:[...s.profile],settings:{...s.settings},confirmed:s.confirmed,section:s.section,engine:s.engine};
-  if(!await change({...row.s,saves:[...s.saves,snapshot]}))return;
+  const memory=a==='checkpoint_full'?markCheckpoint(memoryFor(s),['manual']):memoryFor(s);
+  const snapshot={memory,at:new Date().toISOString(),profile:[...s.profile],settings:{...s.settings},confirmed:s.confirmed,section:s.section,engine:s.engine};
+  if(!await change({...row.s,memory,saves:[...s.saves,snapshot]}))return;
   return archive();
  }
  if(a.startsWith('load:')){
   const i=Number(a.slice(5));if(!s.saves[i])return archive();
-  return display('Загрузить снимок №'+(i+1)+'? Текущая анкета будет заменена, остальные снимки сохранятся.',[['Подтвердить загрузку','restore:'+i],...BACK]);
+  return display('Загрузить снимок №'+(i+1)+'? Текущая анкета, настройки и память будут заменены, остальные снимки сохранятся.',[['Подтвердить загрузку','restore:'+i],...BACK]);
  }
  if(a.startsWith('restore:')){
   const v=s.saves[Number(a.slice(8))];if(!v)return archive();
-  if(!await change({...s,profile:[...v.profile],settings:{...v.settings},confirmed:false,section:v.section,screen:'draft'}))return;
-  return section();
+  if(!await change({...s,profile:[...v.profile],settings:{...v.settings},confirmed:!!v.confirmed,section:v.section,screen:v.confirmed?'menu':'draft',memory:memoryFor(v)}))return;
+  return v.confirmed?menu():section();
  }
- if(a==='export'||a==='memory'){
-  if(a==='memory')return display('Серверная память: анкета '+(s.confirmed?'подтверждена':'не подтверждена')+'; снимков '+s.saves.length+'. История не запущена; событий и NPC пока нет.',[['Экспорт','export'],...BACK]);
-  // Export only the requesting player's data, no Telegram identifier, no credentials.
-  const f=new FormData();f.set('chat_id',id);f.set('document',new Blob([JSON.stringify(Object.fromEntries(Object.entries({...s,exportedAt:new Date().toISOString()}).filter(([k])=>!['session','recentUpdateIds','pendingPref'].includes(k))),null,2)],{type:'application/json'}),'MLW_PLAYER_DRAFT.json');
+ if(a==='export')return display('Выбери состав файла. Полный экспорт может раскрыть скрытые сюжетные сведения. Открытая копия не подходит для полного восстановления.',[['Без спойлеров','export_public'],['Полный экспорт (со спойлерами)','export_full'],...BACK]);
+ if(a==='export_public'||a==='export_full'){
+  const f=new FormData();f.set('chat_id',id);f.set('document',new Blob([JSON.stringify(exportDraft(s,a==='export_full'),null,2)],{type:'application/json'}),'MLW_MEMORY_DRAFT.json');
   await telegram(env,'sendDocument',f);return;
+ }
+ if(['memory','timeline','journal','npc','relations','world','recap','consistency','correct'].includes(a)){
+  if(!s.memory&&!await change({...s,memory:memoryFor(s)}))return;
+  const m=publicMemory(memoryFor(row.s));
+  const nav=[['Хронология','timeline'],['Журнал','journal'],['NPC','npc'],['Отношения','relations'],['Мир','world'],['Краткое резюме','recap'],['Согласованность','consistency'],['Экспорт','export'],...BACK];
+  const facts=m.facts.filter(r=>r.kind==='profile'&&!m.facts.some(x=>x.id===r.id&&x.version>r.version)&&r.status!=='unknown');
+  const list=rs=>rs.length?rs.slice(-10).map(r=>r.id+' · '+r.text).join('\n'):'Нет записей.';
+  const views={
+   memory:'Серверная память · согласие принято.\nАнкета: '+(row.s.confirmed?'подтверждена':'не подтверждена')+'\nРабочая: ожидание\nНедавние события: '+m.recent.length+'\nАрхив: '+m.archive.reduce((n,x)=>n+x.records.length,0)+'\nФакты анкеты: '+facts.length+'\nПамять NPC: история не запущена\nПамять мира: '+m.world_memory.length+'\nСкрытые сведения не отображаются\nОткрытые линии: '+m.open_threads.length+'\nЗначимые ходы: '+m.significant_turns+'\nСнимки: '+row.s.saves.length,
+   timeline:'Игровое время не запущено.\n'+list([...m.archive.flatMap(x=>x.records),...m.recent]),
+   journal:'Подтверждённая анкета — заявления игрока, не события мира.\n'+list(facts),
+   npc:'История не запущена. NPC ещё не встретились.',
+   relations:'История не запущена. Начальные пожелания анкеты не являются установленными отношениями.',
+   world:'Выбранный мир (анкета): '+(profileInfo(row.s).world||'Не выбран')+'\nСостояние мира: не запущено.\n'+list(m.world_memory),
+   recap:'История не запущена.\n'+(row.s.confirmed?list(facts):'Анкета не подтверждена.'),
+   consistency:'Проверка формата памяти пройдена при записи. Проверка канона и игрового мира ещё недоступна.',
+   correct:'Для исправления анкеты используй /profile → «Изменить анкету». Игровых событий пока нет.'
+  };
+  return display(header(a==='memory'?'ДОЛГОВРЕМЕННАЯ ПАМЯТЬ':{timeline:'ХРОНОЛОГИЯ',journal:'ЖУРНАЛ',npc:'NPC',relations:'ОТНОШЕНИЯ',world:'МИР',recap:'РЕЗЮМЕ',consistency:'СОГЛАСОВАННОСТЬ',correct:'ИСПРАВЛЕНИЯ'}[a])+views[a],a==='memory'?nav:[['Память','memory'],...BACK]);
  }
  if(a==='settings')return settings();
  if(a.startsWith('pref:')&&Object.hasOwn(PREFERENCES,a.slice(5))){
@@ -287,13 +311,13 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   return updates();
  }
  if(a==='privacy')return display(PRIVACY,[['Отозвать согласие и удалить','delete_confirm'],...BACK]);
- if(a==='delete_confirm')return display('Удалить все анкеты, настройки и снимки с активного сервера? Операция необратима. Экспортируй их заранее.',[['Да, удалить данные','delete_execute'],['Отмена','menu']]);
+ if(a==='delete_confirm')return display('Удалить все анкеты, настройки, память и снимки с активного сервера? Операция необратима. Экспортируй их заранее.',[['Да, удалить данные','delete_execute'],['Отмена','menu']]);
  if(a==='delete_execute'){
   const r=await env.DB.prepare('DELETE FROM mlw_players_v1 WHERE telegram_id=? AND rev=?').bind(id,row.rev).run();
   return send(r.meta.changes===1?'Активные игровые данные удалены, согласие отозвано. /start — новое согласие. Сообщения в Telegram и резервные копии провайдеров удаляются отдельно.':'Состояние изменилось. Повтори запрос.');
  }
  if(a==='rules')return display('🔒 9 модулей · 160 параметров · 48 команд\n'+REPO+'/blob/main/'+RELEASE_PATH+'engine.md',BACK);
- if(a==='help')return display(header('РУКОВОДСТВО')+'Доступно сейчас: /menu /new /profile /settings /save /saves /export /memory /update /version /rules /privacy /delete_data.\n\nПолный официальный справочник: '+REPO+'/blob/main/engine/commands.md\nОстальные игровые команды будут подключены позже.',BACK);
+ if(a==='help')return display(header('РУКОВОДСТВО')+'Доступно сейчас: /menu /new /profile /settings /save /saves /export /memory /timeline /journal /npc /relations /world /recap /consistency /correct /checkpoint /update /version /rules /privacy /delete_data.\n\nПолный официальный справочник: '+REPO+'/blob/main/engine/commands.md\nОстальные игровые команды будут подключены позже.',BACK);
  if(a==='admin')return display(header('АДМИНИСТРАТОР МУЛЬТИВСЕЛЕННОЙ')+'Связь появится после подключения игрового повествования. Поддержка: '+REPO+'/issues',BACK);
  if(a==='compatibility')return display('Проверка законов выбранного мира будет подключена до запуска истории. Пока проверяются только обязательные поля анкеты.',BACK);
  if(a==='releases')return display(REPO+'/tree/main/releases',BACK);
