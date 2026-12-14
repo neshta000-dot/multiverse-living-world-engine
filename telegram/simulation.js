@@ -1,3 +1,4 @@
+import {requestAIJson} from './ai-json.js';
 // Internal turn coordinator. No production route creates active stories or invokes it on player data.
 import {newMemory,memoryFor,records,recordTurn,setNpcKnowledge,npcContext,publicMemory} from './memory.js';
 const clone=x=>structuredClone(x);
@@ -49,13 +50,15 @@ export function npcPlan(n,m){
 // AI may select only from constrained candidates; no raw generated text becomes a fact.
 export async function chooseNpcAction(ai,plan){
  if(!Array.isArray(plan.options)||!plan.options.includes(plan.preferred))fail('Invalid plan');
- if(!ai?.run)return {choice:plan.preferred,source:'fallback'};
  try{
-  const r=await ai.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast',{prompt:'Select one fictional NPC action code from this JSON list: '+JSON.stringify(plan.options)+'. Preferred default: '+plan.preferred+'. Output only JSON {"choice":"code"}. Do not write story or other fields.',max_tokens:40});
-  const o=JSON.parse(r.response);
-  if(!o||Object.keys(o).length!==1||!plan.options.includes(o.choice))fail('Invalid AI selection');
+  const o=await requestAIJson(ai,{
+   system:'Select one permitted fictional NPC action code. Return only the specified JSON object. Do not generate a story or other fields.',
+   user:JSON.stringify({options:plan.options,preferred:plan.preferred}),
+   schema:{type:'object',properties:{choice:{type:'string',enum:plan.options}},required:['choice'],additionalProperties:false},
+   validate:o=>Object.keys(o).length===1&&Object.hasOwn(o,'choice')&&plan.options.includes(o.choice)
+  });
   return {choice:o.choice,source:'ai'};
- }catch{return {choice:plan.preferred,source:'fallback'}}
+ }catch(e){return {choice:plan.preferred,source:'fallback',reason:e.reason||'service'}}
 }
 function makeRecord(id,text,visibility,kind,refs=[]){
  return {layer:visibility==='hidden'?'hidden_records':kind==='world'?'world_memory':'recent',record:{id,version:1,game_time:null,text,status:visibility==='hidden'?'confirmed':'observed',visibility,kind,refs}};
@@ -145,7 +148,7 @@ export async function coordinateTurn(s,input,ai){
  if(!dry.changed||input.kind!=='talk'||!dry.state.memory.recent.some(r=>r.id==='turn-'+dry.state.simulation.turn+'-reply'))return {...dry,aiSource:'not-used'};
  const n=s.simulation.npcs.find(n=>n.id===input.npc);
  const picked=await chooseNpcAction(ai,npcPlan(n,memoryFor(s)));
- return {...simulateTurn(s,input,{npcChoice:picked.choice}),aiSource:picked.source};
+ return {...simulateTurn(s,input,{npcChoice:picked.choice}),aiSource:picked.source,aiReason:picked.reason};
 }
 // Completely synthetic fixture; never saved to a player row.
 export function diagnosticFixture(){

@@ -245,7 +245,7 @@ test('pregame worksheet: no invented values, hard cross-world conflict and energ
 });
 test('AI advisory is opt-in, scoped and constrained; no state patch or arbitrary model text',async()=>{
  const profile=['PRIVATE NAME | 21','World', 'PRIVATE BIO','Способности: свет','PRIVATE MEMORY'];
- let calls=0;const ai={run:async(_model,opts)=>{calls++;assert.doesNotMatch(opts.prompt,/PRIVATE NAME|PRIVATE BIO|PRIVATE MEMORY/);return {response:'{"flags":["energy","origin"]}'}}};
+ let calls=0;const ai={run:async(_model,opts)=>{calls++;assert.doesNotMatch(JSON.stringify(opts.messages),/PRIVATE NAME|PRIVATE BIO|PRIVATE MEMORY/);return {response:'{"flags":["energy","origin"]}'}}};
  assert.deepEqual(await advisoryAI(ai,profile),['energy','origin']);assert.equal(calls,1);
  await assert.rejects(advisoryAI({run:async()=>({response:'{"flags":[],"storyStatus":"active"}'})},profile));
  await assert.rejects(advisoryAI({run:async()=>({response:'{"flags":["start story"]}'})},profile));
@@ -253,7 +253,7 @@ test('AI advisory is opt-in, scoped and constrained; no state patch or arbitrary
 });
 test('Telegram pregame controls: consent before AI, result persists, stale buttons rejected, no world clock',async()=>{
  const DB=d1(),log=[];let calls=0,seq=0;
- const env={DB,AI:{run:async(_model,opts)=>{calls++;assert.doesNotMatch(opts.prompt,/PRIVATE BIO/);return {response:'{"flags":["energy"]}'}}}};
+ const env={DB,AI:{run:async(_model,opts)=>{calls++;assert.doesNotMatch(JSON.stringify(opts.messages),/PRIVATE BIO/);return {response:'{"flags":["energy"]}'}}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -305,7 +305,7 @@ test('sandbox coordinator: explicit time, event order, decisions, causality, pri
 test('AI coordinator selects only allowed NPC choices; rejects extra fields and never calls AI for menus',async()=>{
  const {diagnosticFixture,coordinateTurn}=await import('./simulation.js');
  const s=diagnosticFixture();let calls=0;
- const ai={run:async(_m,opts)=>{calls++;assert.doesNotMatch(opts.prompt,/synthetic secret|Слова игрока/);return {response:'{"choice":"observe"}'}}};
+ const ai={run:async(_m,opts)=>{calls++;assert.doesNotMatch(JSON.stringify(opts.messages),/synthetic secret|Слова игрока/);return {response:'{"choice":"observe"}'}}};
  assert.equal((await coordinateTurn(s,{kind:'menu'},ai)).aiSource,'not-used');assert.equal(calls,0);
  const r=await coordinateTurn(s,{kind:'talk',npc:'n1',words:'test'},ai);
  assert.equal(r.aiSource,'ai');assert.equal(r.state.simulation.npcs[0].relations.suspicion,undefined);assert.equal(calls,1);
@@ -330,4 +330,26 @@ test('Telegram diagnostics do not create a real story, change profile, memory or
   await click(button('diagnostics_ai'));assert.match(last().text,/Workers AI выбрал/);assert.equal(calls,1);
   const after=state();assert.equal(after.storyStatus,undefined);assert.equal(after.simulation,undefined);assert.deepEqual(after.profile,original.profile);assert.deepEqual(after.memory,original.memory);assert.deepEqual(after.saves,original.saves);
  }finally{DB.sql.close()}
+});
+test('Workers AI structured replies accept object, JSON text and a complete fenced object; reject invalid data',async()=>{
+ const {chooseNpcAction}=await import('./simulation.js');
+ const plan={options:['observe','withdraw'],preferred:'withdraw'};
+ for(const response of [{choice:'observe'},'{"choice":"observe"}','```json\n{"choice":"observe"}\n```']){
+  const r=await chooseNpcAction({run:async(model,opts)=>{
+   assert.equal(model,'@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+   assert.equal(opts.response_format.type,'json_schema');
+   assert.deepEqual(opts.response_format.json_schema.properties.choice.enum,plan.options);
+   assert.equal(opts.messages[0].role,'system');
+   return {response};
+  }},plan);
+  assert.deepEqual(r,{choice:'observe',source:'ai'});
+ }
+ for(const [response,reason] of [[null,'empty'],[' ','empty'],['invalid','format'],['preface {"choice":"observe"}','format'],[{choice:'invent'},'schema'],[{choice:'observe',hidden:'x'},'schema'],[[], 'schema']]){
+  const r=await chooseNpcAction({run:async()=>({response})},plan);
+  assert.deepEqual(r,{choice:'withdraw',source:'fallback',reason});
+ }
+ for(const [ai,reason] of [[null,'binding'],[{run:async()=>{throw Object.assign(Error('private error'),{status:429})}},'quota'],[{run:async()=>{throw Error('JSON schema could not be met')}},'format'],[{run:async()=>{throw Error('private provider error')}},'service']]){
+  assert.deepEqual(await chooseNpcAction(ai,plan),{choice:'withdraw',source:'fallback',reason});
+ }
+ assert.deepEqual(await advisoryAI({run:async()=>({response:{flags:['energy']}})},['Test | 21','World']),['energy']);
 });

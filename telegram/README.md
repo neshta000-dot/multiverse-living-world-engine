@@ -85,3 +85,10 @@ actions or activation. Checkpoint requirements are returned as requests, not
 marked complete; a future transaction must persist the full portable snapshot
 before marking completion. No background narrative clock, story generation,
 combat, or activation is enabled by this adapter update.
+
+Workers AI requests for the NPC selector and preflight advisory use
+the model's JSON Schema response format. Both object and JSON text
+responses are accepted only after local allowlist validation. Diagnostics
+distinguish missing bindings, quota/access reports, provider errors, empty,
+malformed and disallowed responses without displaying raw provider details.
+The synthetic check still never writes story state or player facts.

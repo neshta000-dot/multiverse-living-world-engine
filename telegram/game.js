@@ -1,3 +1,4 @@
+import {aiFailureText} from './ai-json.js';
 import {runDiagnostics,diagnosticFixture,coordinateTurn} from './simulation.js';
 import {preflight,sheet,reviewInput,reviewLabels,advisoryAI} from './preflight.js';
 // Telegram onboarding and persistent player drafts. No narrative generation in this stage.
@@ -332,7 +333,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   // Persist only delivery/rate-limit metadata; no synthetic facts or player data sent to AI.
   if(!await change({...s,lastDiagnosticAIAt:Date.now()}))return;
   let result;try{result=await coordinateTurn(diagnosticFixture(),{kind:'talk',npc:'n1',words:'synthetic'},env.AI)}catch{return display('Тест координатора не пройден. История не запущена.',BACK)}
-  return display(header('ПРОВЕРКА ИИ')+(result.aiSource==='ai'?'✅ Workers AI выбрал разрешённое действие тестового NPC.':'⚠️ Workers AI не вернул допустимый ответ. Сработал резервный выбор.')+'\nИгровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
+  return display(header('ПРОВЕРКА ИИ')+(result.aiSource==='ai'?'✅ Workers AI выбрал разрешённое действие тестового NPC.':'⚠️ '+aiFailureText(result.aiReason)+' Сработал резервный выбор.')+'\nИгровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
  }
  if(a==='compatibility'){
   const p=preflight(s.profile),r=s.compatibilityReview;
@@ -344,7 +345,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   if(preflight(s.profile).issues.length)return display('Сначала устрани блокирующие условия.',[['Совместимость','compatibility']]);
   if(s.lastAIReviewAt&&Date.now()-s.lastAIReviewAt<60000)return display('Повторная проверка доступна через минуту.',[['Совместимость','compatibility']]);
   if(!await change({...s,lastAIReviewAt:Date.now()}))return;
-  let flags;try{flags=await advisoryAI(env.AI,s.profile)}catch{return display('Не удалось получить корректный ответ Workers AI. Анкета и история не изменены.',[['Совместимость','compatibility']]);}
+  let flags;try{flags=await advisoryAI(env.AI,s.profile)}catch(e){return display(aiFailureText(e.reason)+' Анкета и история не изменены.',[['Совместимость','compatibility']]);}
   if(!await change({...row.s,compatibilityReview:{input:reviewInput(s.profile),flags,at:new Date().toISOString()}}))return;
   return display(header('РЕКОМЕНДАЦИИ ИИ')+(reviewLabels(flags).join('\n')||'Дополнительные вопросы не найдены.')+'\nРезультат не подтверждает канон, не назначает способности и не запускает историю.',[['Совместимость','compatibility'],...BACK]);
  }
