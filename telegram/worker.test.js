@@ -389,3 +389,54 @@ test('Telegram narrative sample writes only test delivery metadata, does not cre
   await click(b);assert.equal(calls,1);
  }finally{DB.sql.close()}
 });
+test('Free actions: exact speech, observation, time, accessible routes, ambiguous input and pending choices',async()=>{
+ const {dynamicDiagnostics,parseFreeAction}=await import('./dynamic.js');
+ const {diagnosticFixture}=await import('./simulation.js');
+ const s=diagnosticFixture();s.simulation.locations[1].aliases=['архив'];
+ assert.deepEqual(parseFreeAction(s,'Иду в архив'),{kind:'move',destination:'b'});
+ assert.deepEqual(parseFreeAction(s,'Жду 2 часа'),{kind:'wait',minutes:120});
+ for(const text of ['Жду 0 минут','Жду 100 часов','Иду в архив и жду 5 минут','/start','[ООС: привет]','Не иду в архив','Жду 3 минуты\nИду в архив']){
+  assert.equal(parseFreeAction(s,text).kind,'clarify');
+ }
+ let calls=0;
+ const r=await dynamicDiagnostics({run:async(_m,opts)=>{
+  calls++;const input=JSON.parse(opts.messages[1].content);
+  assert.doesNotMatch(JSON.stringify(input),/PRIVATE_SYNTHETIC_SECRET|telegram_id|Слова игрока/);
+  return calls===1?{response:{scene:'Мира выслушивает обращение.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}};
+ }});
+ assert.equal(calls,2);assert.equal(r.preview.source,'ai');assert.ok(Object.values(r.checks).every(Boolean));
+ assert.doesNotMatch(r.scenes.join(' '),/PRIVATE_SYNTHETIC_SECRET/);
+ assert.match(r.scenes[0],/Мира: слушает обращение/);assert.match(r.scenes[0],/Слушаю тебя/);
+});
+test('Dynamic model drafts fail closed on invalid references or reviewer rejection; no model state patch',async()=>{
+ const {dynamicDiagnostics}=await import('./dynamic.js');
+ let calls=0;
+ const bad=await dynamicDiagnostics({run:async()=>{calls++;return {response:{scene:'Новый выдуманный факт.',refs:['wrong']}}}});
+ assert.equal(calls,1);assert.equal(bad.preview.reason,'schema');assert.ok(Object.values(bad.checks).every(Boolean));
+ calls=0;
+ const rejected=await dynamicDiagnostics({run:async(_m,opts)=>{
+  calls++;const input=JSON.parse(opts.messages[1].content);
+  return calls===1?{response:{scene:'Игрок выбрал действие.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:false}};
+ }});
+ assert.equal(calls,2);assert.equal(rejected.preview.reason,'review');assert.equal(rejected.preview.draft,undefined);
+ const missing=await dynamicDiagnostics(null);assert.equal(missing.preview.reason,'binding');
+});
+test('Telegram dynamic test is isolated from profile, memory and saves',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async(_m,opts)=>{calls++;const input=JSON.parse(opts.messages[1].content);assert.doesNotMatch(JSON.stringify(input),/PRIVATE PLAYER/);return calls===1?{response:{scene:'Мира выслушивает обращение.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}}}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_dynamic'));
+  assert.match(last().text,/Модельная проверка|модельная проверка/);assert.match(last().text,/История не запущена/);assert.equal(calls,2);
+  const {lastDynamicAIAt,recentUpdateIds,...after}=state(),{recentUpdateIds:oldIds,...prior}=original;
+  assert.ok(lastDynamicAIAt);assert.deepEqual(after,prior);
+ }finally{DB.sql.close()}
+});

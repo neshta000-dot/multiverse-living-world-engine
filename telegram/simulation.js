@@ -117,7 +117,9 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   const messages={respond:'NPC выслушал обращение.',withdraw:'NPC прекратил общение.',observe:'NPC наблюдает.',pursue_goal:'NPC занят собственной целью.'};
   emit(makeRecord('turn-'+seq+'-words','Слова игрока: '+input.words,'player','dialogue'),[talk.id]);
   const line=npcVariant===undefined?'':npcUtterance(choice,npcVariant);
-  emit(makeRecord('turn-'+seq+'-reply',messages[choice]+(line?'\n'+line:''),'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
+  const named=typeof talk.name==='string'&&talk.name.trim()&&talk.name.length<=80;
+  const observed=named?talk.name+': '+({respond:'слушает обращение.',withdraw:'прекращает общение.',observe:'наблюдает.',pursue_goal:'продолжает свои дела.'})[choice]:messages[choice];
+  emit(makeRecord('turn-'+seq+'-reply',observed+(line?'\n'+line:''),'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw')talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
  }

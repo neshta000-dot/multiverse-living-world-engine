@@ -103,3 +103,14 @@ the synthetic fixture is never persisted. Only diagnostic rate-limit/delivery
 metadata is saved. Free-form world generation, arbitrary player action
 interpretation, broader dialogue, and live narrative persistence remain future
 work.
+
+Dynamic narrative prototype: a conservative whole-input parser supports
+Russian observation, numeric waits, named reachable destinations, quoted
+speech to a present named NPC, and exact pending decision labels. Unsupported
+or ambiguous input requests clarification without advancing time. The
+production diagnostic uses fixed synthetic inputs only. Up to two bounded
+Workers AI calls create and review a literary draft from fresh visible facts;
+local schema/reference validation and model review are not a guarantee of
+semantic correctness. The draft is explicitly non-canonical, never persisted
+or used to modify simulation state. The factual renderer remains authoritative.
+No arbitrary player input is sent to AI or routed to live simulation.

@@ -1,3 +1,4 @@
+import {dynamicDiagnostics} from './dynamic.js';
 import {narrativeDiagnostics} from './narrative.js';
 import {aiFailureText} from './ai-json.js';
 import {runDiagnostics,diagnosticFixture,coordinateTurn} from './simulation.js';
@@ -183,7 +184,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
  const explicit=['update','migrate'].includes(a)||apply;
  const decision=migrationDecision(s,release,explicit);
- const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','status','skills','inventory','equipment','time','location','pause','skip'];
+ const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','diagnostics_dynamic','status','skills','inventory','equipment','time','location','pause','skip'];
  const safe=safeActions.includes(a)||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
  const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
  if(decision!=='current'){
@@ -327,7 +328,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a==='diagnostics'){
   let checks;try{checks=runDiagnostics()}catch{return display('Тест движка не пройден. Игровые данные не изменены.',BACK)}
   const names={clock:'Игровое время',world:'Независимые события',decisions:'Остановка перед выбором',privacy:'Скрытые сведения и знания NPC',npc:'Реакции и отношения NPC',memory:'Память и запрос контрольной точки',isolated:'Изоляция от анкеты'};
-  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],['Проверить повествование','diagnostics_narrative'],...BACK]);
+  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],['Проверить повествование','diagnostics_narrative'],['Проверить свободные действия','diagnostics_dynamic'],...BACK]);
  }
  if(a==='diagnostics_ai'){
   if(s.lastDiagnosticAIAt&&Date.now()-s.lastDiagnosticAIAt<60000)return display('Повторная проверка ИИ доступна через минуту.',[['Проверка движка','diagnostics'],...BACK]);
@@ -345,6 +346,16 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
   const source=result.source==='ai'?'✅ ИИ выбрал допустимую реакцию и реплику.':'⚠️ '+aiFailureText(result.reason)+' Использован резервный вариант.';
   return display(header('ПРОВЕРКА ПОВЕСТВОВАНИЯ')+'Искусственный пример, не твоя история.\n\n'+report+'\n'+source+'\n\nТестовая сцена 1\n'+result.scenes[0]+'\n\nТестовая сцена 2\n'+result.scenes[1]+'\n\nИгровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
+ }
+ if(a==='diagnostics_dynamic'){
+  if(s.lastDynamicAIAt&&Date.now()-s.lastDynamicAIAt<60000)return display('Повторная проверка доступна через минуту.',[['Проверка движка','diagnostics'],...BACK]);
+  if(!await change({...s,lastDynamicAIAt:Date.now()}))return;
+  let result;try{result=await dynamicDiagnostics(env.AI)}catch{return display('Тест свободных действий не пройден. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);}
+  const names={speech:'Распознавание обращений и точных слов',actions:'Свободный ввод: осмотр, ожидание, путь',constraints:'Отказ от неоднозначных и недоступных действий',time:'Причинность и время',decision:'Остановка до решения',privacy:'Изоляция скрытых сведений',isolation:'Изоляция состояния и черновика'};
+  const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
+  const p=result.preview;
+  const preview=p.source==='ai'?'✅ Получен ИИ-черновик, модельная проверка пройдена. Это не подтверждённый игровой факт и не сохранение.\n\n'+p.draft:'⚠️ '+(p.reason==='review'?'Модельная проверка отклонила черновик.':aiFailureText(p.reason))+' Использовано описание движка.';
+  return display(header('ПРОВЕРКА СВОБОДНЫХ ДЕЙСТВИЙ')+'Фиксированный искусственный тест.\n\n'+report+'\n\n'+preview+'\n\nСцены по фактам движка:\n'+result.scenes.join('\n\n')+'\n\nИгровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
  }
  if(a==='compatibility'){
   const p=preflight(s.profile),r=s.compatibilityReview;
