@@ -1,3 +1,4 @@
+import {validateResearch} from './research.js';
 import {validateDevelopment,developmentPlan,mentorAvailable,completeDevelopment,settleDevelopment,developmentPublic} from './progression.js';
 import {validateCombat,opponentPresent,permittedActions,resolveCombat,canRecover,recoverCombat,combatPublic} from './combat.js';
 import {validateSocial,advanceSocial} from './social.js';
@@ -38,6 +39,7 @@ function validate(s){
  for(const n of w.npcs)validatePsychology(n);
  validateSocial(w);
  validateRoutines(w);
+ validateResearch(w);
  validateCombat(w);
  validateDevelopment(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');

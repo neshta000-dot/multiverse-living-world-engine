@@ -657,3 +657,43 @@ test('Telegram development diagnostic leaves actual player data untouched',async
   assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
  }finally{DB.sql.close()}
 });
+
+test('Independent NPC research and bounded procedural creation: failures, time, privacy and explicit player choice',async()=>{
+ const {researchFixture,researchDiagnostics}=await import('./research-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const {composeTechnique}=await import('./research.js');
+ assert.ok(Object.values(researchDiagnostics().checks).every(Boolean));
+ const s=researchFixture();const before=JSON.stringify(s);
+ const invalid=researchFixture();invalid.simulation.npcs[0].research.known.push('foreign');
+ assert.throws(()=>simulateTurn(invalid,{kind:'menu'}),/Invalid technique research/);
+ const fake=researchFixture();fake.simulation.npcs[0].research.created=[{id:'fake',name:'fake',system:'aether',power:60,cost:1}];
+ assert.throws(()=>simulateTurn(fake,{kind:'menu'}),/Invalid technique research/);
+ const badRule=researchFixture();badRule.simulation.research.system='other';
+ assert.throws(()=>simulateTurn(badRule,{kind:'menu'}),/Invalid technique research/);
+ const interrupted=researchFixture();interrupted.simulation.routines[0].finish='nope';
+ assert.throws(()=>simulateTurn(interrupted,{kind:'menu'}),/Invalid living-world routine/);
+ const a={id:'x',name:'X',system:'aether',power:50,cost:10},b={id:'y',name:'Y',system:'aether',power:40,cost:20};
+ assert.deepEqual(composeTechnique(a,b,'aether',60),composeTechnique(b,a,'aether',60));
+ assert.equal(composeTechnique(a,b,'aether',60).power,60);
+ assert.equal(JSON.stringify(s),before);
+});
+test('Telegram research diagnostic uses synthetic NPCs and never writes player state or calls AI',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_research'));
+  assert.equal((last().text.match(/✅/g)||[]).length,13);
+  assert.match(last().text,/✅ Процедурное создание техники/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|PRIVATE_INHERITED/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);
+  assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
+ }finally{DB.sql.close()}
+});
