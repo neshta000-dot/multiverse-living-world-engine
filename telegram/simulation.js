@@ -1,3 +1,4 @@
+import {npcUtterance} from './dialogue.js';
 import {requestAIJson} from './ai-json.js';
 // Internal turn coordinator. No production route creates active stories or invokes it on player data.
 import {newMemory,memoryFor,records,recordTurn,setNpcKnowledge,npcContext,publicMemory} from './memory.js';
@@ -68,7 +69,7 @@ function publicView(s){
  const e=w.events.find(e=>e.id===w.pending);
  return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s))};
 }
-export function simulateTurn(s,input,{npcChoice}={}){
+export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const src=validate(s);
  if(!input||typeof input!=='object')fail('Invalid action');
  if(['menu','status','pause'].includes(input.kind))return {state:clone(s),view:publicView(s),changed:false,checkpointDue:[]};
@@ -115,7 +116,8 @@ export function simulateTurn(s,input,{npcChoice}={}){
   if(!plan.options.includes(choice))fail('Invalid NPC choice');
   const messages={respond:'NPC выслушал обращение.',withdraw:'NPC прекратил общение.',observe:'NPC наблюдает.',pursue_goal:'NPC занят собственной целью.'};
   emit(makeRecord('turn-'+seq+'-words','Слова игрока: '+input.words,'player','dialogue'),[talk.id]);
-  emit(makeRecord('turn-'+seq+'-reply',messages[choice],'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
+  const line=npcVariant===undefined?'':npcUtterance(choice,npcVariant);
+  emit(makeRecord('turn-'+seq+'-reply',messages[choice]+(line?'\n'+line:''),'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw')talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
  }

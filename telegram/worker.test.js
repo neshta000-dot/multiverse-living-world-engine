@@ -353,3 +353,39 @@ test('Workers AI structured replies accept object, JSON text and a complete fenc
  }
  assert.deepEqual(await advisoryAI({run:async()=>({response:{flags:['energy']}})},['Test | 21','World']),['energy']);
 });
+test('Narrative diagnostics: constrained dialogue, public events, decision boundary and no secret in prompt or scene',async()=>{
+ const {narrativeDiagnostics}=await import('./narrative.js');
+ let calls=0;
+ const r=await narrativeDiagnostics({run:async(_model,opts)=>{
+  calls++;assert.doesNotMatch(JSON.stringify(opts),/PRIVATE_SYNTHETIC_SECRET|Слова игрока|telegram_id/);
+  assert.ok(opts.response_format.json_schema.properties.candidate.enum.includes('withdraw:1'));
+  return {response:{candidate:'withdraw:1'}};
+ }});
+ assert.equal(calls,1);assert.equal(r.source,'ai');assert.ok(Object.values(r.checks).every(Boolean));
+ assert.match(r.scenes[0],/Я не хочу продолжать разговор/);
+ assert.doesNotMatch(r.scenes.join(' '),/PRIVATE_SYNTHETIC_SECRET/);
+ const bad=await narrativeDiagnostics({run:async()=>({response:{candidate:'withdraw:1',text:'invented'}})});
+ assert.equal(bad.source,'fallback');assert.equal(bad.reason,'schema');assert.ok(Object.values(bad.checks).every(Boolean));
+ const missing=await narrativeDiagnostics(null);assert.equal(missing.reason,'binding');assert.ok(Object.values(missing.checks).every(Boolean));
+});
+test('Telegram narrative sample writes only test delivery metadata, does not create player story',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;return {response:{candidate:'withdraw:1'}}}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:Array(8).fill(null)});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));const b=button('diagnostics_narrative');
+  await click(b);assert.match(last().text,/✅ ИИ выбрал допустимую реакцию/);assert.match(last().text,/История не запущена/);assert.equal(calls,1);
+  const {lastNarrativeAIAt,recentUpdateIds,...after}=state();
+  const {recentUpdateIds:oldIds,...prior}=original;
+  assert.ok(lastNarrativeAIAt);assert.deepEqual(after,prior);
+  await click(b);assert.equal(calls,1);
+ }finally{DB.sql.close()}
+});

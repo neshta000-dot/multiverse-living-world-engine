@@ -92,3 +92,14 @@ responses are accepted only after local allowlist validation. Diagnostics
 distinguish missing bindings, quota/access reports, provider errors, empty,
 malformed and disallowed responses without displaying raw provider details.
 The synthetic check still never writes story state or player facts.
+
+Narrative prototype: the diagnostic menu now exposes an isolated two-scene
+test. The coordinator first commits only a permitted reaction and audited
+utterance to synthetic memory, then the renderer derives the scene from new
+public records and stops at an explicit decision. The model selects candidate
+IDs from a bounded Russian dialogue catalog; it does not write arbitrary prose
+or alter canon, player agency, or state. No production story is activated and
+the synthetic fixture is never persisted. Only diagnostic rate-limit/delivery
+metadata is saved. Free-form world generation, arbitrary player action
+interpretation, broader dialogue, and live narrative persistence remain future
+work.

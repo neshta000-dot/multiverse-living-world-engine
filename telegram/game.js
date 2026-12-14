@@ -1,3 +1,4 @@
+import {narrativeDiagnostics} from './narrative.js';
 import {aiFailureText} from './ai-json.js';
 import {runDiagnostics,diagnosticFixture,coordinateTurn} from './simulation.js';
 import {preflight,sheet,reviewInput,reviewLabels,advisoryAI} from './preflight.js';
@@ -182,7 +183,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
  const explicit=['update','migrate'].includes(a)||apply;
  const decision=migrationDecision(s,release,explicit);
- const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','status','skills','inventory','equipment','time','location','pause','skip'];
+ const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','status','skills','inventory','equipment','time','location','pause','skip'];
  const safe=safeActions.includes(a)||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
  const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
  if(decision!=='current'){
@@ -326,7 +327,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a==='diagnostics'){
   let checks;try{checks=runDiagnostics()}catch{return display('Тест движка не пройден. Игровые данные не изменены.',BACK)}
   const names={clock:'Игровое время',world:'Независимые события',decisions:'Остановка перед выбором',privacy:'Скрытые сведения и знания NPC',npc:'Реакции и отношения NPC',memory:'Память и запрос контрольной точки',isolated:'Изоляция от анкеты'};
-  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],...BACK]);
+  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],['Проверить повествование','diagnostics_narrative'],...BACK]);
  }
  if(a==='diagnostics_ai'){
   if(s.lastDiagnosticAIAt&&Date.now()-s.lastDiagnosticAIAt<60000)return display('Повторная проверка ИИ доступна через минуту.',[['Проверка движка','diagnostics'],...BACK]);
@@ -334,6 +335,16 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   if(!await change({...s,lastDiagnosticAIAt:Date.now()}))return;
   let result;try{result=await coordinateTurn(diagnosticFixture(),{kind:'talk',npc:'n1',words:'synthetic'},env.AI)}catch{return display('Тест координатора не пройден. История не запущена.',BACK)}
   return display(header('ПРОВЕРКА ИИ')+(result.aiSource==='ai'?'✅ Workers AI выбрал разрешённое действие тестового NPC.':'⚠️ '+aiFailureText(result.aiReason)+' Сработал резервный выбор.')+'\nИгровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
+ }
+ if(a==='diagnostics_narrative'){
+  if(s.lastNarrativeAIAt&&Date.now()-s.lastNarrativeAIAt<60000)return display('Повторная проверка повествования доступна через минуту.',[['Проверка движка','diagnostics'],...BACK]);
+  // Only rate-limit and delivery metadata may be persisted. Never persist the fixture.
+  if(!await change({...s,lastNarrativeAIAt:Date.now()}))return;
+  let result;try{result=await narrativeDiagnostics(env.AI)}catch{return display('Тест повествования не пройден. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);}
+  const names={dialogue:'Реакция NPC и запись реплики',time:'Игровое время',causality:'Последствия и остановка перемещения',privacy:'Скрытые сведения',choice:'Свобода выбора',continuity:'Связность и память',isolated:'Изоляция теста'};
+  const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
+  const source=result.source==='ai'?'✅ ИИ выбрал допустимую реакцию и реплику.':'⚠️ '+aiFailureText(result.reason)+' Использован резервный вариант.';
+  return display(header('ПРОВЕРКА ПОВЕСТВОВАНИЯ')+'Искусственный пример, не твоя история.\n\n'+report+'\n'+source+'\n\nТестовая сцена 1\n'+result.scenes[0]+'\n\nТестовая сцена 2\n'+result.scenes[1]+'\n\nИгровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
  }
  if(a==='compatibility'){
   const p=preflight(s.profile),r=s.compatibilityReview;
