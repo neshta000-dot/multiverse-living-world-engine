@@ -1,3 +1,4 @@
+import {validatePolitics,materializePolitics,applyPolitics,canEnter,civicPlan,completeCivic,rewardCivicWork,politicsPublic} from './politics.js';
 import {validateEconomy,economyPlan,completeEconomy,economyPublic,economyPartnerPresent,wearCombatEquipment} from './economy.js';
 import {validateResearch} from './research.js';
 import {validateDevelopment,developmentPlan,mentorAvailable,completeDevelopment,settleDevelopment,developmentPublic} from './progression.js';
@@ -42,6 +43,7 @@ function validate(s){
  validateRoutines(w);
  validateResearch(w);
  validateEconomy(w);
+ validatePolitics(w);
  validateCombat(w);
  validateDevelopment(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
@@ -81,7 +83,7 @@ function makeRecord(id,text,visibility,kind,refs=[]){
 function publicView(s){
  const w=s.simulation;
  const e=w.events.find(e=>e.id===w.pending);
- return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{}),...(w.economy?{economy:economyPublic(w)}:{})};
+ return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{}),...(w.economy?{economy:economyPublic(w)}:{}),...(w.politics?{politics:politicsPublic(w)}:{})};
 }
 export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const src=validate(s);
@@ -92,7 +94,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  if(src.combat?.player.condition===0&&input.kind!=='choose')fail('Character incapacitated');
  const next=clone(s),w=next.simulation,m=memoryFor(next);
  const seq=w.turn+1,entries=[],witnesses=new Map(),milestones=[];
- let end=w.minute,move=null,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false,economic=null,partnerLost=false;
+ let end=w.minute,move=null,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false,economic=null,partnerLost=false,civic=null,delegateLost=false;
  const start=w.minute;
  const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
  const stopCombat=()=>{if(w.combat?.status==='active'&&!opponentPresent(w)){w.combat.status='interrupted';emit(makeRecord('turn-'+seq+'-combat-stop','Бой прерван: противник больше недоступен.','player','combat'));milestones.push('combat interrupted');}};
@@ -105,6 +107,8 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  }else if(input.kind==='combat'){
   if(w.combat?.status!=='active'||!permittedActions(w.combat.player,w.combat.rules,{player:true}).includes(input.action))fail('Invalid combat action');
   combatAction=input.action;end+=1;
+ }else if(input.kind==='civic'){
+  civic=civicPlan(w,input);end+=civic.minutes;
  }else if(input.kind==='economy'){
   economic=economyPlan(w,'player',input);end+=economic.minutes;
  }else if(input.kind==='develop'){
@@ -120,6 +124,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  else if(input.kind==='move'){
   const route=w.routes.find(r=>r.from===w.location&&r.to===input.destination);
   if(!route)fail('No known route');
+  if(!canEnter(w,w.location,route.to))fail('Access restricted');
   end+=route.minutes;move=route;
  }else if(input.kind==='talk'){
   talk=w.npcs.find(n=>n.id===input.npc&&n.location===w.location&&!n.transit);
@@ -128,15 +133,22 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  }else fail('Unrecognized or ambiguous action');
  // NPC and world events proceed at explicit simulated minutes, never wall-clock time.
  materializeRoutines(w,end);
+ materializePolitics(w,end);
  const due=w.events.filter(e=>!e.done&&e.due<=end).sort((a,b)=>a.due-b.due||Number(b.kind==='decision')-Number(a.kind==='decision')||a.id.localeCompare(b.id));
  let interrupted=false;
  for(const e of due){
   if(e.kind==='decision'){end=e.due;w.pending=e.id;interrupted=true;milestones.push('decision pending');break}
   advancePsychology(w,e.due);advanceSocial(w,e.due);w.minute=e.due;e.done=true;
+  if(e.political){
+   const outcome=applyPolitics(w,e,{playerStationary:!move});
+   if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'world'),outcome.witnesses);milestones.push('political event');}
+   continue;
+  }
   if(e.routine){
    const outcome=applyRoutine(w,e,{playerStationary:!move});
    if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);if(outcome.significant)milestones.push(e.routine.kind.startsWith('economy')?'economic event':e.routine.kind.startsWith('research')?'character development':'significant social event');}
    if(development&&!mentorAvailable(w,development))mentorLost=true;
+   if(civic&&!w.npcs.some(n=>n.id===civic.leader&&n.location===w.location&&!n.transit))delegateLost=true;
    if(economic&&!economyPartnerPresent(w,economic,'player'))partnerLost=true;
    stopCombat();continue;
   }
@@ -156,7 +168,17 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  if(economic){
   const result=!interrupted&&!partnerLost?completeEconomy(w,'player',economic):null;
   emit(makeRecord('turn-'+seq+'-economy',result?result.text:'Хозяйственное действие прервано или условия изменились; операция не выполнена.','player','economy'),result?.witnesses??[]);
-  if(result)milestones.push('economic event');
+  if(result){milestones.push('economic event');
+   if(economic.input.mode==='work'){
+    const reputation=rewardCivicWork(w,result.witnesses);
+    if(reputation)emit(makeRecord('turn-'+seq+'-reputation',reputation,'player','politics'),result.witnesses);
+   }
+  }
+ }
+ if(civic){
+  const text=!interrupted&&!delegateLost?completeCivic(w,civic):null;
+  emit(makeRecord('turn-'+seq+'-civic',text??'Обращение прервано или условия изменились.','player','politics'),text?[civic.leader]:[]);
+  if(text)milestones.push('civic event');
  }
  if(development){
   const completed=!interrupted&&!mentorLost&&mentorAvailable(w,development);
@@ -168,7 +190,8 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   const text=recoverCombat(w,recovery,end-start);emit(makeRecord('turn-'+seq+'-recovery',interrupted?'Отдых прерван; учтено только прошедшее время.':text,'player','combat'));
  }
  if(!interrupted&&move){
-  w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));
+  if(!canEnter(w,w.location,move.to))emit(makeRecord('turn-'+seq+'-border','Въезд недоступен: условия доступа изменились. Местоположение не изменилось.','player','politics'));
+  else{w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));}
  }
  if(!interrupted&&talk&&(talk.transit||talk.location!==w.location)){
   emit(makeRecord('turn-'+seq+'-unavailable','Собеседник больше недоступен. Обращение не состоялось.','player','dialogue'));
@@ -186,6 +209,14 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw'&&!talk.psychology)talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
   talkExperience(talk,choice);
+ }
+ // Arrival or observation can reveal previously delivered local news, but never a secret council.
+ if(w.politics&&(!interrupted&&move||input.kind==='observe')){
+  const known=records(m).filter(r=>r.visibility==='player').map(r=>r.id);
+  for(const b of w.politics.bulletins.filter(b=>b.location===w.location)){
+   const bid='bulletin-'+b.id;
+   if(!known.includes(bid)&&!known.includes('event-'+b.id)&&!entries.some(x=>x.record.id==='event-'+b.id&&x.record.visibility==='player'))emit(makeRecord(bid,b.text,'player','world'));
+  }
  }
  if(!entries.length||input.kind==='wait'||input.kind==='observe'||interrupted){
   emit(makeRecord('turn-'+seq+'-time',interrupted?'Продвижение времени остановлено перед решением.':'Время продвинулось до '+gameTime(end)+'.','player','time'));

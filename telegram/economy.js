@@ -1,3 +1,4 @@
+import {canPoliticalTrade} from './politics.js';
 // Fictional finite economy. Whole units; no real money or transactions.
 const ok=v=>{if(!v)throw Error('Invalid economy state or action')};
 const int=(v,a,b)=>Number.isSafeInteger(v)&&v>=a&&v<=b;
@@ -79,7 +80,7 @@ function execute(w,a,input){
   for(const i of x.inputs)put(w,u,i.id,-i.qty);wear(u,x.tool,x.wear);put(w,u,x.output,x.qty);minutes=x.minutes;text='Изготовлено: '+item(w,x.output).name+' × '+x.qty;
  }else if(mode==='buy'||mode==='sell'){
   const m=find(e.markets,input.id),k=input.item,n=input.qty;
-  ok(m&&m.merchant!==a&&m.location===location&&at(w,m.merchant,location)&&int(n,1,100));
+  ok(m&&m.merchant!==a&&m.location===location&&at(w,m.merchant,location)&&canPoliticalTrade(w,a,m.merchant)&&int(n,1,100));
   const other=account(w,m.merchant);price=quote(w,m,k,n,mode);
   const from=mode==='buy'?other:u,to=mode==='buy'?u:other;put(w,from,k,-n);put(w,to,k,n);cash(to,from,price);
   minutes=1;witnesses=[m.merchant];text=(mode==='buy'?'Куплено: ':'Продано: ')+item(w,k).name+' × '+n+' за '+price+' '+e.currency;
@@ -115,7 +116,7 @@ export function cancelEconomy(w,a){if(w.economy)w.economy.sessions=w.economy.ses
 export function economyPublic(w){
  const e=w.economy;if(!e)return null;
  const a=account(w,'player');
- return {currency:e.currency,cash:a.cash,weight:weight(w,a),capacity:a.capacity,inventory:a.items.map(s=>({name:item(w,s.id).name,quantity:s.qty,condition:s.condition,equipped:slots.some(k=>a.equipped[k]===s.id)})),properties:e.properties.filter(p=>p.owner==='player').map(p=>p.name),markets:e.markets.filter(m=>m.location===w.location&&at(w,m.merchant,w.location)).map(m=>({name:m.name,offers:m.offers.map(o=>({name:item(w,o.item).name,stock:qty(account(w,m.merchant),o.item),buy:quote(w,m,o.item,1,'buy'),sell:quote(w,m,o.item,1,'sell')}))}))};
+ return {currency:e.currency,cash:a.cash,weight:weight(w,a),capacity:a.capacity,inventory:a.items.map(s=>({name:item(w,s.id).name,quantity:s.qty,condition:s.condition,equipped:slots.some(k=>a.equipped[k]===s.id)})),properties:e.properties.filter(p=>p.owner==='player').map(p=>p.name),markets:e.markets.filter(m=>m.location===w.location&&at(w,m.merchant,w.location)&&canPoliticalTrade(w,'player',m.merchant)).map(m=>({name:m.name,offers:m.offers.map(o=>({name:item(w,o.item).name,stock:qty(account(w,m.merchant),o.item),buy:quote(w,m,o.item,1,'buy'),sell:quote(w,m,o.item,1,'sell')}))}))};
 }
 export function economyPartnerPresent(w,plan,a){
  return plan.witnesses.every(n=>at(w,n,actor(w,a).location));

@@ -1,3 +1,4 @@
+import {parseCivic,canEnter} from './politics.js';
 import {parseEconomy} from './economy.js';
 import {parseDevelopment} from './progression.js';
 import {permittedActions,canRecover} from './combat.js';
@@ -32,6 +33,7 @@ export function parseFreeAction(state,raw){
   if(rest)return Number(rest[1])>=1&&Number(rest[1])<=1440&&canRecover(w,'rest')?{kind:'recover',mode:'rest',minutes:Number(rest[1])}:clarify('Уточни безопасное место и длительность отдыха.');
   if(t==='использую ресурс восстановления')return canRecover(w,'care')?{kind:'recover',mode:'care',minutes:5}:clarify('Восстановление недоступно.');
  }
+ const civic=parseCivic(w,t);if(civic)return civic;
  const economic=parseEconomy(w,t);if(economic)return economic;
  const development=parseDevelopment(w,t);if(development)return development;
  if(['осматриваюсь','осматриваюсь вокруг','оглядываюсь','смотрю вокруг','осмотреться'].includes(t))return {kind:'observe'};
@@ -42,7 +44,7 @@ export function parseFreeAction(state,raw){
  }
  const move=/^(?:иду|направляюсь|двигаюсь|пойду)\s+(?:в|к|на)\s+(.+)$/.exec(t);
  if(move){
-  const matches=w.locations.filter(l=>aliases(l).includes(move[1])&&w.routes.some(r=>r.from===w.location&&r.to===l.id));
+  const matches=w.locations.filter(l=>aliases(l).includes(move[1])&&w.routes.some(r=>r.from===w.location&&r.to===l.id)&&canEnter(w,w.location,l.id));
   return matches.length===1?{kind:'move',destination:matches[0].id}:clarify('Нет однозначного доступного маршрута.');
  }
  // Quoted words are preserved verbatim, not interpreted as engine instructions.

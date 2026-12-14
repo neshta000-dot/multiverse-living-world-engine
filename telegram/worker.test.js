@@ -734,3 +734,41 @@ test('Telegram economy diagnostic never reads actual inventory, changes player s
   assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
  }finally{DB.sql.close()}
 });
+
+test('Fictional politics: independent diplomacy, conservation, borders, reputation, local news and private factions',async()=>{
+ const {politicsFixture,politicsDiagnostics}=await import('./politics-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ assert.ok(Object.values(politicsDiagnostics().checks).every(Boolean));
+ const s=politicsFixture(),before=JSON.stringify(s);
+ const invalid=politicsFixture();invalid.simulation.politics.relations[0].embargoA=true;invalid.simulation.politics.relations[0].pact='alliance';
+ assert.throws(()=>simulateTurn(invalid,{kind:'menu'}),/Invalid political/);
+ const secret=politicsFixture();secret.simulation.politics.territories[0].controller='f3';
+ assert.throws(()=>simulateTurn(secret,{kind:'menu'}),/Invalid political/);
+ const fake=politicsFixture();fake.simulation.politics.bulletins.push({id:'made-up',location:'a',text:'fake',source:'fake'});
+ assert.throws(()=>simulateTurn(fake,{kind:'menu'}),/Invalid political/);
+ assert.throws(()=>simulateTurn(s,{kind:'civic',mode:'join',id:'f3'}),/Invalid political/);
+ assert.throws(()=>simulateTurn(s,{kind:'civic',mode:'join',id:'f1'}),/Invalid political/);
+ const travelled=simulateTurn(s,{kind:'move',destination:'b'}),again=simulateTurn(travelled.state,{kind:'observe'});
+ assert.equal(again.state.memory.world_memory.filter(r=>r.id.startsWith('bulletin-')).length,1);
+ assert.equal(JSON.stringify(s),before);
+});
+test('Telegram politics diagnostic is synthetic and never saves faction state to actual player',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_politics'));
+  assert.equal((last().text.match(/✅/g)||[]).length,13);
+  assert.match(last().text,/✅ Эмбарго и ограничение торговли/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|PRIVATE_FACTION/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);
+  assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
+ }finally{DB.sql.close()}
+});
