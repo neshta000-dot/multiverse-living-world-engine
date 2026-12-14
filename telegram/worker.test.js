@@ -440,3 +440,48 @@ test('Telegram dynamic test is isolated from profile, memory and saves',async()=
   assert.ok(lastDynamicAIAt);assert.deepEqual(after,prior);
  }finally{DB.sql.close()}
 });
+test('Living world daily schedule advances only on simulated time and preserves private NPC facts',async()=>{
+ const {livingDiagnostics,livingFixture}=await import('./living-world.js');
+ const {simulateTurn}=await import('./simulation.js');
+ assert.ok(Object.values(livingDiagnostics().checks).every(Boolean));
+ const s=livingFixture();
+ const atOne=simulateTurn(s,{kind:'wait',minutes:1});
+ const interruptedTalk=simulateTurn(atOne.state,{kind:'talk',npc:'n1',words:'test'});
+ assert.match(recordsFor(interruptedTalk.state).find(r=>r.id.endsWith('-unavailable')).text,/не состоялось/);
+ assert.throws(()=>simulateTurn(interruptedTalk.state,{kind:'talk',npc:'n1',words:'test'}),/Clarify/);
+ function recordsFor(state){return [...state.memory.recent,...state.memory.archive.flatMap(a=>a.records)]}
+ const invalid=livingFixture();invalid.simulation.routines[1].at=3;
+ assert.throws(()=>simulateTurn(invalid,{kind:'wait',minutes:1}),/routine/);
+ const invalidArrival=livingFixture();invalidArrival.simulation.routines[1].requires='leave';
+ assert.throws(()=>simulateTurn(invalidArrival,{kind:'wait',minutes:1}),/routine/);
+});
+test('Living world skips unmet NPC schedule dependencies without inventing meetings',async()=>{
+ const {livingFixture}=await import('./living-world.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const s=livingFixture();s.simulation.npcs[0].location='b';
+ const stopped=simulateTurn(s,{kind:'wait',minutes:40});
+ const selected=simulateTurn(stopped.state,{kind:'choose',option:'wait'});
+ const done=simulateTurn(selected.state,{kind:'wait',minutes:6});
+ assert.equal(done.state.simulation.events.find(e=>e.id==='routine-0-work').routineOutcome,'skipped');
+ assert.equal(done.state.simulation.events.find(e=>e.id==='routine-0-meet').routineOutcome,'skipped');
+ assert.equal(done.state.simulation.npcs[0].goalProgress,undefined);
+ assert.equal(done.state.simulation.npcs[0].connections,undefined);
+});
+test('Telegram living diagnostics never persists synthetic simulation or touches player data',async()=>{
+ const DB=d1(),log=[];let seq=0;
+ const env={DB,AI:{run:async()=>{throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:Array(8).fill(null)});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_living'));
+  assert.match(last().text,/✅ Повторение распорядка/);assert.doesNotMatch(last().text,/❌|работает над заказом|Мира и Лев встретились/);
+  assert.match(last().text,/История не запущена/);assert.deepEqual(state(),original);
+ }finally{DB.sql.close()}
+});

@@ -1,3 +1,4 @@
+import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
 import {requestAIJson} from './ai-json.js';
 // Internal turn coordinator. No production route creates active stories or invokes it on player data.
@@ -30,6 +31,7 @@ function validate(s){
  for(const e of w.events){
   if(e.effect!==undefined){const f=e.effect;if(e.kind!=='npc'||!f||!npcs.has(f.from)||!npcs.has(f.to)||f.from===f.to||!axes.includes(f.axis)||!int(f.delta,-20,20))fail('Invalid relation effect')}
  }
+ validateRoutines(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
  if(memoryFor(s).pending_reconstruction||memoryFor(s).contradictions.length)fail('Memory requires reconciliation');
  if(memoryFor(s).working.phase==='active'&&memoryFor(s).working.game_time!==gameTime(w.minute))fail('Clock-memory conflict');
@@ -94,22 +96,32 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   if(!route)fail('No known route');
   end+=route.minutes;move=route;
  }else if(input.kind==='talk'){
-  talk=w.npcs.find(n=>n.id===input.npc&&n.location===w.location);
+  talk=w.npcs.find(n=>n.id===input.npc&&n.location===w.location&&!n.transit);
   if(!talk||!str(input.words))fail('Clarify NPC or utterance');
   end+=1;
  }else fail('Unrecognized or ambiguous action');
  // NPC and world events proceed at explicit simulated minutes, never wall-clock time.
+ materializeRoutines(w,end);
  const due=w.events.filter(e=>!e.done&&e.due<=end).sort((a,b)=>a.due-b.due||Number(b.kind==='decision')-Number(a.kind==='decision')||a.id.localeCompare(b.id));
  let interrupted=false;
  for(const e of due){
   if(e.kind==='decision'){end=e.due;w.pending=e.id;interrupted=true;milestones.push('decision pending');break}
   w.minute=e.due;e.done=true;
+  if(e.routine){
+   const outcome=applyRoutine(w,e,{playerStationary:!move});
+   if(outcome)emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);
+   continue;
+  }
   if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];relation[f.axis]=Math.max(-100,Math.min(100,(relation[f.axis]??0)+f.delta));}
   emit(makeRecord('event-'+e.id,e.text,e.visibility,e.kind),e.witnesses);
  }
  w.minute=end;
  if(!interrupted&&move){
   w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));
+ }
+ if(!interrupted&&talk&&(talk.transit||talk.location!==w.location)){
+  emit(makeRecord('turn-'+seq+'-unavailable','Собеседник больше недоступен. Обращение не состоялось.','player','dialogue'));
+  talk=null;
  }
  if(!interrupted&&talk){
   const plan=npcPlan(talk,m),choice=npcChoice===undefined?plan.preferred:npcChoice;

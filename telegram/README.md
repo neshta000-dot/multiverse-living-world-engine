@@ -114,3 +114,14 @@ local schema/reference validation and model review are not a guarantee of
 semantic correctness. The draft is explicitly non-canonical, never persisted
 or used to modify simulation state. The factual renderer remains authoritative.
 No arbitrary player input is sent to AI or routed to live simulation.
+
+Living-world prototype: daily deterministic schedules materialize on explicit
+simulated turns only. NPCs depart and arrive via known routes, cannot talk while
+in transit, pursue location-bound goals and form directional relationships only
+when meeting conditions and earlier dependencies are satisfied. Events apply
+once, carry per-event timestamps, and become public only at the stationary
+player location; observers receive only their own event references. A pending
+decision stops the schedule as well as the player clock. The fixed diagnostics
+never write player rows or call AI. This is a small authored-schedule model,
+not a complete autonomous city/world or unbounded schedule engine; past events
+are retained with a 2048-event cap until a checkpoint/compaction design exists.
