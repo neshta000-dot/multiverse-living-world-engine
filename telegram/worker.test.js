@@ -95,3 +95,26 @@ test('Stable verifies real release bytes and rejects changed content',async()=>{
   tamper=true;assert.match(await stableStatus(),/Ошибка целостности/);
  }finally{globalThis.fetch=old}
 });
+
+test('Stable falls back to the same public GitHub repo without credentials and reports transport failures',async()=>{
+ const base=fs.existsSync('../releases/v1.0.4/engine.md')?'..':'../../ui-release/multiverse-living-world-engine';
+ const old=globalThis.fetch;
+ let calls=0;
+ try{
+  globalThis.fetch=async(url,opts)=>{
+   if(url.startsWith('https://raw.githubusercontent.com/'))return new Response('',{status:503});
+   assert.ok(url.startsWith('https://api.github.com/repos/neshta000-dot/multiverse-living-world-engine/contents/'));
+   assert.equal(opts.redirect,'error');
+   assert.equal(opts.headers.Accept,'application/vnd.github.raw+json');
+   assert.equal(opts.headers.Authorization,undefined);
+   calls++;
+   return new Response(fs.readFileSync(base+'/'+url.split('/contents/')[1].split('?')[0]));
+  };
+  assert.match(await stableStatus(),/целостность проверена/);
+  assert.equal(calls,3);
+  globalThis.fetch=async(url)=>new Response('',{status:url.includes('raw.githubusercontent.com')?404:403});
+  assert.match(await stableStatus(),/манифест Stable: Raw HTTP 404; API HTTP 403/);
+  globalThis.fetch=async()=>new Response('not json');
+  assert.match(await stableStatus(),/Не удалось обработать файлы Stable/);
+ }finally{globalThis.fetch=old}
+});

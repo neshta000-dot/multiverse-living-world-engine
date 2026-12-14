@@ -2,6 +2,7 @@
 export const VERSION='V1.0.4';
 const REPO='https://github.com/neshta000-dot/multiverse-living-world-engine';
 const RAW='https://raw.githubusercontent.com/neshta000-dot/multiverse-living-world-engine/main/';
+const API='https://api.github.com/repos/neshta000-dot/multiverse-living-world-engine/contents/';
 const ENGINE_HASH='7f374edecfbc0a89ed82103b19be099d428b64746a88fb5a32754000efc445ba';
 const CONFIG_HASH='c4fcc14659ed3c1725deca607056bb64c312ed55b0fc7b70a1e524c64cc05cc4';
 const SECTION=[
@@ -22,12 +23,26 @@ const PRIVACY='🔐 Хранение игровых данных\n\nДля пр�
 const CREATE='CREATE TABLE IF NOT EXISTS mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)';
 const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null});
 async function hexHash(buf){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)),b=>b.toString(16).padStart(2,'0')).join('')}
+const SOURCE_FILES={'channels/stable.json':'манифест Stable','releases/v1.0.4/engine.md':'правила','releases/v1.0.4/config.json':'конфигурация'};
+class SourceError extends Error {}
 async function readRemote(path){
- const res=await fetch(RAW+path,{redirect:'error',signal:AbortSignal.timeout(8000)});
- if(!res.ok) throw Error('source unavailable');
- const b=await res.arrayBuffer();
- if(b.byteLength>250000)throw Error('oversize');
- return b;
+ if(!Object.hasOwn(SOURCE_FILES,path))throw new SourceError('неразрешённый файл');
+ const errors=[];
+ for(const [name,url,accept] of [['Raw',RAW+path,'*/*'],['API',API+path+'?ref=main','application/vnd.github.raw+json']]){
+  const controller=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),4000);
+  try{
+   const res=await fetch(url,{redirect:'error',signal:controller.signal,headers:{'Accept':accept,'User-Agent':'MultiverseLivingWorld-Telegram/1.0.4'}});
+   if(!res.ok){errors.push(name+' HTTP '+res.status);continue;}
+   const b=await res.arrayBuffer();
+   if(b.byteLength>250000)throw new SourceError('слишком большой файл: '+SOURCE_FILES[path]);
+   return b;
+  }catch(e){
+   if(e instanceof SourceError)throw e;
+   errors.push(name+(controller.signal.aborted?' тайм-аут':' ошибка соединения'));
+  }finally{clearTimeout(timer);}
+ }
+ throw new SourceError(SOURCE_FILES[path]+': '+errors.join('; '));
 }
 export async function stableStatus(){
  try{
@@ -40,7 +55,7 @@ export async function stableStatus(){
   const cfg=JSON.parse(new TextDecoder().decode(config));
   if(cfg.modules.length!==9||cfg.modules.reduce((n,x)=>n+Object.keys(x.parameters).length,0)!==160)return 'Конфликт конфигурации. Версия не изменена.';
   return 'V1.0.4 · Stable — актуальная версия, целостность проверена.';
- }catch{return 'GitHub недоступен. Сохраняется V1.0.4.'}
+ }catch(e){return e instanceof SourceError?'GitHub недоступен ('+e.message+'). Сохраняется V1.0.4.':'Не удалось обработать файлы Stable. Сохраняется V1.0.4.';}
 }
 const header=(title)=>'🌌 MULTIVERSE LIVING WORLD\n'+VERSION+'\n━━━━━━━━━━━━━━━━━━━━━━\n'+title+'\n\n';
 const clean=(s)=>String(s??'').trim();
