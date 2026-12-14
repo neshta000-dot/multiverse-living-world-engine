@@ -70,6 +70,7 @@ export function markCheckpoint(m,reasons){
 }
 export function exportDraft(s,full){
  const base={format:'mlw-telegram-draft',story_started:false,engine:s.engine,profile:s.profile,confirmed:s.confirmed,settings:s.settings,consentAt:s.consentAt,updateMode:s.updateMode,sourceConsent:s.sourceConsent,releaseNotifications:s.releaseNotifications,exportedAt:new Date().toISOString(),memory:full?memoryFor(s):publicMemory(memoryFor(s)),complete_memory:full};
+ if(s.compatibilityReview)base.compatibilityReview=s.compatibilityReview;
  if(full){base.saves=s.saves;base.migrationBackups=s.migrationBackups||[]}
  return base;
 }

@@ -1,3 +1,4 @@
+import {preflight,sheet,advisoryAI} from './preflight.js';
 import {newMemory,indexProfile,appendRecord,publicMemory,setNpcKnowledge,npcContext,recordTurn,markCheckpoint} from './memory.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -231,4 +232,45 @@ test('structured memory: versioned facts, privacy, isolated NPC knowledge, lossl
  }
  assert.equal(m.significant_turns,32);assert.equal(m.recent.length,24);assert.equal(m.archive.flatMap(x=>x.records).length,8);
  assert.equal(m.last_checkpoint_turn,0);m=markCheckpoint(m,due);assert.equal(m.last_checkpoint_turn,32);assert.equal(m.checkpoints[0].complete,true);
+});
+
+test('pregame worksheet: no invented values, hard cross-world conflict and energy mismatch',()=>{
+ const profile=['Test | 21','Original world\nЭнергия мира: мана\nЗаконы мира: смертность',null,'Способности: свет\nЭнергия: ки\nСила: высокая\nИнвентарь: сумка\nПереходы между мирами: да'];
+ const p=preflight(profile);
+ assert.equal(p.status,'blocked');assert.match(p.issues.join(' '),/Переходы между мирами/);
+ assert.match(p.questions.join(' '),/Энергии персонажа и мира различаются/);
+ assert.equal(p.sheet.attributes.Сила,'высокая');assert.equal(p.sheet.attributes.Скорость,null);assert.deepEqual(p.sheet.inventory,['сумка']);
+ assert.equal(preflight(['Test | 21','World']).status,'unverified');
+ assert.equal(preflight(['Test | 17','World']).status,'blocked');
+});
+test('AI advisory is opt-in, scoped and constrained; no state patch or arbitrary model text',async()=>{
+ const profile=['PRIVATE NAME | 21','World', 'PRIVATE BIO','Способности: свет','PRIVATE MEMORY'];
+ let calls=0;const ai={run:async(_model,opts)=>{calls++;assert.doesNotMatch(opts.prompt,/PRIVATE NAME|PRIVATE BIO|PRIVATE MEMORY/);return {response:'{"flags":["energy","origin"]}'}}};
+ assert.deepEqual(await advisoryAI(ai,profile),['energy','origin']);assert.equal(calls,1);
+ await assert.rejects(advisoryAI({run:async()=>({response:'{"flags":[],"storyStatus":"active"}'})},profile));
+ await assert.rejects(advisoryAI({run:async()=>({response:'{"flags":["start story"]}'})},profile));
+ await assert.rejects(advisoryAI(null,profile));
+});
+test('Telegram pregame controls: consent before AI, result persists, stale buttons rejected, no world clock',async()=>{
+ const DB=d1(),log=[];let calls=0,seq=0;
+ const env={DB,AI:{run:async(_model,opts)=>{calls++;assert.doesNotMatch(opts.prompt,/PRIVATE BIO/);return {response:'{"flags":["energy"]}'}}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({profile:['Test | 21','World','PRIVATE BIO','Сила: высокая\nИнвентарь: сумка',null,null,null,null]})));
+  await msg('/status');assert.match(last().text,/Сила: высокая/);assert.match(last().text,/Скорость: Не указано/);
+  await msg('/inventory');assert.match(last().text,/сумка/);assert.match(last().text,/ещё не создан/);
+  await msg('/compatibility');assert.equal(calls,0);await click(button('ai_review_offer'));assert.equal(calls,0);
+  const approve=button('ai_review_run');await click(approve);assert.equal(calls,1);assert.match(last().text,/РЕКОМЕНДАЦИИ ИИ/);
+  assert.deepEqual(state().compatibilityReview.flags,['energy']);await click(approve);assert.equal(calls,1);
+  await msg('/compatibility');assert.match(last().text,/Рекомендации ИИ/);
+  await msg('/skip');assert.match(last().text,/невозможен/);
+  await msg('/continue');assert.equal(state().storyStatus,undefined);assert.equal(state().memory.working.game_time,null);assert.equal(state().memory.significant_turns,0);
+  await msg('/new');assert.equal(state().compatibilityReview,null);
+ }finally{DB.sql.close()}
 });

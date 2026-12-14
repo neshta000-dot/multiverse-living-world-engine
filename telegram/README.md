@@ -47,3 +47,19 @@ five snapshot and five migration-backup limits remain. No automatic pruning of
 memory records. A future active-story coordinator must persist recordTurn output
 and complete checkpoints atomically; currently it is only exercised in tests.
 No story generation, time progression or NPC simulation is enabled.
+
+### Pregame compatibility and character worksheet
+The existing eight-section profile accepts optional labeled lines for world
+energy/laws, abilities, origin, limitations, equipment, inventory and attributes.
+`/status`, `/skills`, `/inventory`, `/equipment`, `/time`, `/location`,
+`/pause`, `/skip`, and `/compatibility` now have pregame responses.
+The local checklist blocks explicit post-arrival inter-world travel and invalid
+required fields; unmatched energy systems and incomplete laws are unresolved,
+not automatically compatible. No character properties or equipment are invented.
+An optional Workers AI advisory sends only world and ability sections after
+a separate confirmation; its output is restricted to six predefined clarification
+categories. It cannot authorize a character, change rules, create a scene or
+confirm canon. A result is linked to the exact reviewed input and invalidated
+on edit. Repeat AI checks are rate-limited to once per minute per player.
+The profile remains a draft even after confirmation. There is deliberately
+no production gameplay activation, NPC simulation or time progression.

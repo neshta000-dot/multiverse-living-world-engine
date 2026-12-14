@@ -1,3 +1,4 @@
+import {preflight,sheet,reviewInput,reviewLabels,advisoryAI} from './preflight.js';
 // Telegram onboarding and persistent player drafts. No narrative generation in this stage.
 import {newMemory,memoryFor,indexProfile,publicMemory,markCheckpoint,exportDraft} from './memory.js';
 import bundledStable from './stable-bundle.js';
@@ -11,9 +12,9 @@ const CONFIG_HASH=RELEASE.configHash;
 const RELEASE_PATH='releases/v'+RELEASE.version+'/';
 const SECTION=[
  ['Личность','Имя | возраст (18+) | пол, раса, внешность, голос, характер, привычки. Первые два поля обязательны.'],
- ['Мир и появление','Мир | эпоха, таймлайн, дата, место, способ появления и роль. Название мира обязательно.'],
+ ['Мир и появление','Мир | эпоха, таймлайн, дата, место, способ появления и роль. Название мира обязательно. По желанию отдельными строками: Энергия мира: …; Законы мира: …'],
  ['Биография','Семья, клан, организация, статус, образование, профессия, предыстория и секреты.'],
- ['Способности','Стартовые силы, уровень, потенциал, энергия, оружие, снаряжение и ограничения.'],
+ ['Способности','Стартовые силы и ограничения — свободный текст или отдельные строки: Способности: …; Энергия: …; Происхождение: …; Потенциал: …; Ограничения: …; Снаряжение: …; Инвентарь: …; Сила: …; Скорость: …; Переходы между мирами: нет/да. Неуказанное не назначается.'],
  ['Знания и память','Память прошлой жизни, знание канона, языки, знания и навыки.'],
  ['Отношения','Начальные знакомства, желаемые встречи, союзники и соперники. Взаимность не гарантирована.'],
  ['Личная система','Привилегии, задания, награды, магазин, связь с администратором.'],
@@ -23,7 +24,7 @@ const MENU=[['✨ Новая реинкарнация','new'],['🌐 Катал�
 const PREFERENCES={language:'Язык',style:'Стиль повествования',answer_length:'Длина ответа',content_limits:'Ограничения содержания',genre:'Жанр',atmosphere:'Атмосфера',illustrations:'Иллюстрации',notification_preferences:'Уведомления',interface_preferences:'Интерфейс',reincarnation_preferences:'Предпочтения реинкарнации'};
 const COMMANDS='status profile skills inventory equipment relations world location time timeline npc quests journal recap skip pause continue save quicksave load saves checkpoint export archive memory menu settings help admin consistency correct restart ooc style rules new update version changelog rollback channel update-settings update-status backup migrate compatibility releases repository'.split(' ');
 const BACK=[['0. Главное меню','menu']];
-const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки, долговременную игровую память и сохранения, отдельно для каждого игрока. В будущих игровых сценах текст будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Уведомления о релизах вне чата выключены по умолчанию; их можно включить или выключить в разделе обновлений. Перед миграцией сохраняется полная копия игровых данных. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Без согласия данные игры не сохраняются.';
+const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки, долговременную игровую память и сохранения, отдельно для каждого игрока. По отдельному разрешению два раздела анкеты (мир и способности) могут проверяться Workers AI; в будущих игровых сценах текст также будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Уведомления о релизах вне чата выключены по умолчанию; их можно включить или выключить в разделе обновлений. Перед миграцией сохраняется полная копия игровых данных. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Без согласия данные игры не сохраняются.';
 const CREATE='CREATE TABLE IF NOT EXISTS mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)';
 const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null,releaseNotifications:false,migrationBackups:[],memory:newMemory()});
 async function hexHash(buf){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buf)),b=>b.toString(16).padStart(2,'0')).join('')}
@@ -94,12 +95,12 @@ const header=(title)=>'🌌 MULTIVERSE LIVING WORLD\n'+VERSION+'\n━━━━�
 const clean=(s)=>String(s??'').trim();
 function profileInfo(s){
  const [name,age]=clean(s.profile[0]).split('|').map(x=>x.trim());
- const world=clean(s.profile[1]).split('|')[0].trim();
+ const world=clean(s.profile[1]).split(/\n|\|/)[0].trim();
  return {name:name||'',age:age||'',world};
 }
 function validSection(i,v){
  if(i===0){const [name,age]=v.split('|').map(x=>x.trim());return !!name&&name.length<=100&&/^\d{1,3}$/.test(age||'')&&Number(age)>=18;}
- if(i===1)return !!v.split('|')[0].trim()&&v.split('|')[0].trim().length<=150;
+ if(i===1)return !!v.split(/\n|\|/)[0].trim()&&v.split(/\n|\|/)[0].trim().length<=150;
  return true;
 }
 function review(s){return SECTION.map(([name],i)=>(i+1)+'. '+name+'\n'+(s.profile[i]||'Не указано')).join('\n\n')}
@@ -165,7 +166,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   return display(header('Главное меню')+'Между мирами пробуждается пространство вне времени.\n\nМир: '+(p.world||'Не выбран')+'\nПерсонаж: '+(p.name||'Не создан')+'\nИгровое время: Не запущено\n\n◇ РЕЖИМ ОЖИДАНИЯ ◇',MENU);
  };
  const section=()=>display(header('РЕИНКАРНАЦИЯ · '+(row.s.section+1)+'/8 — '+SECTION[row.s.section][0])+SECTION[row.s.section][1]+'\n\n'+(row.s.profile[row.s.section]?'Сохранено: '+row.s.profile[row.s.section]+'\n\n':'')+'Отправь ответ одним сообщением.',[...(row.s.section>=2?[['Пропустить','skip_section']]:[]),...(row.s.section>0?[['Назад','prev_section']]:[]),...BACK]);
- const preview=()=>display(header('ПРОФИЛЬ ПЕРСОНАЖА')+review(row.s)+'\n\nПрофиль не запускает историю. Проверка совместимости сил и мира будет доступна на следующем этапе.',[['Подтвердить анкету','confirm_profile'],['Изменить анкету','edit_profile'],...BACK]);
+ const preview=()=>display(header('ПРОФИЛЬ ПЕРСОНАЖА')+review(row.s)+'\n\nПрофиль не запускает историю. Проверка совместимости — отдельный этап.',[['Проверить совместимость','compatibility'],['Подтвердить анкету','confirm_profile'],['Изменить анкету','edit_profile'],...BACK]);
  const settings=()=>display(header('НАСТРОЙКИ')+'Личные настройки. Ядро защищено CORE LOCK.',[...Object.entries(PREFERENCES).map(([k,v])=>[v,'pref:'+k]),['Обновления','update_settings'],['Системные правила','rules'],['Долговременная память','memory'],['Конфиденциальность и удаление','privacy'],...BACK]);
  const archive=()=>display(header('АРХИВ')+(row.s.saves.length?row.s.saves.map((v,i)=>(i+1)+'. '+v.at+' · '+(profileInfo(v).name||'Анкета')).join('\n'):'Нет сохранений.')+'\nНовые снимки содержат анкету, настройки и память. Старые снимки могут содержать только анкету.\nКопии перед обновлениями: '+(row.s.migrationBackups?.length||0)+'/5.',[['Создать сохранение','save'],...(row.s.migrationBackups?.length?[['Удалить старейшую резервную копию','prune_backup']]:[]),...row.s.saves.map((v,i)=>['Загрузить №'+(i+1),'load:'+i]),['Экспортировать данные','export'],...BACK]);
  const modes={auto:'Автоматический',semi:'Полуавтоматический',manual:'Ручной'};
@@ -173,13 +174,13 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  // Buttons that change persistent state are revision-bound: old menus cannot overwrite new data.
  if(cb&&revision!==row.s.session+'.'+row.rev)return display('Меню устарело. Открой /menu.');
  let a=action;
- if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'profile','/save':'save','/quicksave':'save','/checkpoint':'checkpoint','/backup':'save','/export':'export','/memory':'memory','/timeline':'timeline','/journal':'journal','/npc':'npc','/relations':'relations','/world':'world','/recap':'recap','/consistency':'consistency','/correct':'correct','/update':'update','/migrate':'migrate','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
+ if(command)a=({'/start':'menu','/menu':'menu','/new':'new','/continue':'continue','/saves':'archive','/archive':'archive','/settings':'settings','/help':'help','/admin':'admin','/profile':'profile','/status':'status','/skills':'skills','/inventory':'inventory','/equipment':'equipment','/time':'time','/location':'location','/pause':'pause','/skip':'skip','/save':'save','/quicksave':'save','/checkpoint':'checkpoint','/backup':'save','/export':'export','/memory':'memory','/timeline':'timeline','/journal':'journal','/npc':'npc','/relations':'relations','/world':'world','/recap':'recap','/consistency':'consistency','/correct':'correct','/update':'update','/migrate':'migrate','/update-status':'update_settings','/update-settings':'update_settings','/delete_data':'privacy','/compatibility':'compatibility','/releases':'releases','/style':'pref:style','/restart':'new'})[command]||'unsupported';
  // All migrations are revision-checked and committed with the backup in the same row.
  const apply=a==='apply_update:'+release.version;
  if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
  const explicit=['update','migrate'].includes(a)||apply;
  const decision=migrationDecision(s,release,explicit);
- const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility'];
+ const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','status','skills','inventory','equipment','time','location','pause','skip'];
  const safe=safeActions.includes(a)||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
  const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
  if(decision!=='current'){
@@ -213,15 +214,16 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  }
  if(['catalog','archive','settings','admin','help','privacy','update_settings','rules','save'].includes(a)&&s.screen!=='menu'){if(!await change({...s,screen:'menu',pendingPref:null}))return;}
  if(a==='new'||a==='edit_profile'){
-  if(!await change({...s,screen:'draft',section:a==='edit_profile'||s.confirmed?0:s.section,confirmed:false}))return;
+  if(!await change({...s,screen:'draft',section:a==='edit_profile'||s.confirmed?0:s.section,confirmed:false,compatibilityReview:null}))return;
   return section();
  }
  if(a==='catalog')return display(header('КАТАЛОГ МИРОВ')+'Фэнтези, научная фантастика, современность, магическая академия, космические миры, оригинальные вселенные. Любой мир можно указать в анкете вручную.',[['Перейти к анкете','new'],...BACK]);
  if(a==='profile'){if(validSection(0,clean(s.profile[0]))&&validSection(1,clean(s.profile[1]))&&s.screen!=='review'&&!s.confirmed){if(!await change({...s,screen:'review'}))return;}return preview();}
  if(a==='confirm_profile'){
   if(s.screen!=='review'||!validSection(0,clean(s.profile[0]))||!validSection(1,clean(s.profile[1])))return display('Сначала заполни обязательные поля и открой предварительный просмотр.',[['Анкета','new'],...BACK]);
+  if(preflight(s.profile).issues.length)return display('Анкета содержит конфликт. '+preflight(s.profile).issues.join('\n'),[['Проверить совместимость','compatibility'],['Изменить анкету','edit_profile'],...BACK]);
   if(!await change({...s,confirmed:true,screen:'menu',memory:indexProfile(memoryFor(s),s.profile)}))return;
-  return display(header('РЕИНКАРНАЦИЯ')+'Анкета подтверждена и сохранена. Совместимость и запуск истории пока недоступны.',BACK);
+  return display(header('РЕИНКАРНАЦИЯ')+'Анкета подтверждена и сохранена как черновик. Полная совместимость и запуск истории пока недоступны.',BACK);
  }
  if(a==='prev_section'||a==='skip_section'||(!a&&!command&&s.screen==='draft')){
   if(s.screen!=='draft')return display('Открой анкету.',[['Анкета','new']]);
@@ -229,7 +231,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   if(a==='prev_section')n=Math.max(0,n-1);
   else if(a==='skip_section'){if(n<2)return section();profile[n]=null;n++}
   else{if(text.length>700||!validSection(n,text))return display('Проверь формат и обязательные поля. Максимум 700 символов на раздел.');profile[n]=text;n++}
-  if(!await change({...s,profile,section:Math.min(7,n),screen:n===8?'review':'draft',confirmed:false}))return;
+  if(!await change({...s,profile,section:Math.min(7,n),screen:n===8?'review':'draft',confirmed:false,compatibilityReview:JSON.stringify(profile)===JSON.stringify(s.profile)?s.compatibilityReview:null}))return;
   return n===8?preview():section();
  }
  if(a==='archive')return archive();
@@ -239,7 +241,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a==='save_full'||a==='checkpoint_full'){
   if(s.saves.length>=5)return display('Достигнут лимит 5 снимков предварительной анкеты. Экспортируй данные. Новые снимки пока не создаются.',BACK);
   const memory=a==='checkpoint_full'?markCheckpoint(memoryFor(s),['manual']):memoryFor(s);
-  const snapshot={memory,at:new Date().toISOString(),profile:[...s.profile],settings:{...s.settings},confirmed:s.confirmed,section:s.section,engine:s.engine};
+  const snapshot={memory,compatibilityReview:s.compatibilityReview||null,at:new Date().toISOString(),profile:[...s.profile],settings:{...s.settings},confirmed:s.confirmed,section:s.section,engine:s.engine};
   if(!await change({...row.s,memory,saves:[...s.saves,snapshot]}))return;
   return archive();
  }
@@ -249,7 +251,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  }
  if(a.startsWith('restore:')){
   const v=s.saves[Number(a.slice(8))];if(!v)return archive();
-  if(!await change({...s,profile:[...v.profile],settings:{...v.settings},confirmed:!!v.confirmed,section:v.section,screen:v.confirmed?'menu':'draft',memory:memoryFor(v)}))return;
+  if(!await change({...s,profile:[...v.profile],settings:{...v.settings},confirmed:!!v.confirmed,section:v.section,screen:v.confirmed?'menu':'draft',memory:memoryFor(v),compatibilityReview:v.compatibilityReview||null}))return;
   return v.confirmed?menu():section();
  }
  if(a==='export')return display('Выбери состав файла. Полный экспорт может раскрыть скрытые сюжетные сведения. Открытая копия не подходит для полного восстановления.',[['Без спойлеров','export_public'],['Полный экспорт (со спойлерами)','export_full'],...BACK]);
@@ -317,9 +319,36 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   return send(r.meta.changes===1?'Активные игровые данные удалены, согласие отозвано. /start — новое согласие. Сообщения в Telegram и резервные копии провайдеров удаляются отдельно.':'Состояние изменилось. Повтори запрос.');
  }
  if(a==='rules')return display('🔒 9 модулей · 160 параметров · 48 команд\n'+REPO+'/blob/main/'+RELEASE_PATH+'engine.md',BACK);
- if(a==='help')return display(header('РУКОВОДСТВО')+'Доступно сейчас: /menu /new /profile /settings /save /saves /export /memory /timeline /journal /npc /relations /world /recap /consistency /correct /checkpoint /update /version /rules /privacy /delete_data.\n\nПолный официальный справочник: '+REPO+'/blob/main/engine/commands.md\nОстальные игровые команды будут подключены позже.',BACK);
+ if(a==='help')return display(header('РУКОВОДСТВО')+'Доступно сейчас: /menu /new /profile /status /skills /inventory /equipment /time /location /compatibility /settings /save /saves /export /memory /timeline /journal /npc /relations /world /recap /consistency /correct /checkpoint /update /version /rules /privacy /delete_data.\n\nПолный официальный справочник: '+REPO+'/blob/main/engine/commands.md\nОстальные игровые команды будут подключены позже.',BACK);
  if(a==='admin')return display(header('АДМИНИСТРАТОР МУЛЬТИВСЕЛЕННОЙ')+'Связь появится после подключения игрового повествования. Поддержка: '+REPO+'/issues',BACK);
- if(a==='compatibility')return display('Проверка законов выбранного мира будет подключена до запуска истории. Пока проверяются только обязательные поля анкеты.',BACK);
+ if(a==='compatibility'){
+  const p=preflight(s.profile),r=s.compatibilityReview;
+  const hints=r?.input===reviewInput(s.profile)&&Array.isArray(r.flags)?'\n\nРекомендации ИИ (не проверенный канон):\n'+(reviewLabels(r.flags).join('\n')||'Дополнительные вопросы не найдены; это не подтверждение совместимости.'):'';
+  return display(header('СОВМЕСТИМОСТЬ')+(p.issues.length?'⛔ Обнаружены блокирующие условия:\n'+p.issues.join('\n'):'Обязательные поля заполнены. Полная совместимость ещё не подтверждена.')+'\n\n'+p.questions.join('\n')+hints+'\n\nИстория не запущена.',[...(!p.issues.length?[['Проверка ИИ','ai_review_offer']]:[]),['Профиль','profile'],['Изменить анкету','edit_profile'],...BACK]);
+ }
+ if(a==='ai_review_offer')return display('Разрешить отправку только разделов «Мир и появление» и «Способности» в Cloudflare Workers AI для поиска вопросов совместимости? Не передаются идентификатор, токен, память, биография и другие разделы. Не вводи реальные личные данные в эти поля. Результат рекомендательный, анкету и историю не изменяет.',[['Разрешить эту проверку','ai_review_run'],['Отмена','compatibility']]);
+ if(a==='ai_review_run'){
+  if(preflight(s.profile).issues.length)return display('Сначала устрани блокирующие условия.',[['Совместимость','compatibility']]);
+  if(s.lastAIReviewAt&&Date.now()-s.lastAIReviewAt<60000)return display('Повторная проверка доступна через минуту.',[['Совместимость','compatibility']]);
+  if(!await change({...s,lastAIReviewAt:Date.now()}))return;
+  let flags;try{flags=await advisoryAI(env.AI,s.profile)}catch{return display('Не удалось получить корректный ответ Workers AI. Анкета и история не изменены.',[['Совместимость','compatibility']]);}
+  if(!await change({...row.s,compatibilityReview:{input:reviewInput(s.profile),flags,at:new Date().toISOString()}}))return;
+  return display(header('РЕКОМЕНДАЦИИ ИИ')+(reviewLabels(flags).join('\n')||'Дополнительные вопросы не найдены.')+'\nРезультат не подтверждает канон, не назначает способности и не запускает историю.',[['Совместимость','compatibility'],...BACK]);
+ }
+ if(['status','skills','inventory','equipment','time','location','pause','skip'].includes(a)){
+  const p=sheet(s.profile),show=v=>v||'Не указано',items=v=>v.length?v.join('\n'):'Не указано — не означает отсутствие.';
+  const panels={
+   status:['СОСТОЯНИЕ','Анкета: '+(s.confirmed?'подтверждённый черновик':'черновик')+'\nМир: '+show(p.world)+'\n'+Object.entries(p.attributes).map(([k,v])=>k+': '+show(v)).join('\n')+'\nЗдоровье: не определено\nИгровое время: не запущено'],
+   skills:['СПОСОБНОСТИ','Заявленные способности:\n'+items(p.abilities)+'\nЭнергия: '+items(p.energy)+'\nПотенциал: '+show(p.potential)+'\nОграничения: '+show(p.limits)+'\nИсходный раздел: '+show(p.rawAbilities)+'\nНи одна способность ещё не назначена в мире.'],
+   inventory:['ИНВЕНТАРЬ','Заявленный стартовый инвентарь:\n'+items(p.inventory)+'\nФактический инвентарь ещё не создан.'],
+   equipment:['СНАРЯЖЕНИЕ','Заявленное стартовое снаряжение:\n'+items(p.equipment)+'\nФактическое снаряжение ещё не создано.'],
+   time:['ВРЕМЯ','Игровое время не запущено. Между сообщениями время не проходит.'],
+   location:['МЕСТОПОЛОЖЕНИЕ','Мир анкеты: '+show(p.world)+'\nФактическое местоположение ещё не определено.'],
+   pause:['ПАУЗА','История не запущена.'],
+   skip:['ВРЕМЯ','Нет активной истории; временной скачок невозможен.']
+  };
+  return display(header(panels[a][0])+panels[a][1],[['Профиль','profile'],['Совместимость','compatibility'],...BACK]);
+ }
  if(a==='releases')return display(REPO+'/tree/main/releases',BACK);
  if(command&&COMMANDS.includes(command.slice(1)))return display('Команда пока недоступна в Telegram-версии. История не запущена.',BACK);
  return display('Открой /menu или /new. История не запущена.',BACK);
