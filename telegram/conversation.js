@@ -2,11 +2,13 @@
 // private obligation metadata points to records and survives snapshots.
 import {npcContext} from './memory.js';
 import {emotionalReply} from './emotional-memory.js';
+import {personalityIntent,personalityResponse} from './personality.js';
 import {bondIntent,bondResponse} from './player-bonds.js';
 export const conversationEnabled=s=>s?.story_id==='synthetic-server-save'&&s?.consentAt==='synthetic'&&s?.confirmed===true&&s?.storyStatus==='active';
 const prefix='mlw-dialogue:';
 export function conversationIntent(words){
  const x=String(words).trim().toLowerCase().replace(/ё/g,'е').replace(/[.!?]+$/u,'').trim();
+ const personal=personalityIntent(x);if(personal)return {kind:personal};
  const bond=bondIntent(x);if(bond)return {kind:bond};
  const offer=/^(?:предлагаю встретиться|давай встретимся) здесь через (\d{1,4}|пять|десять|пятнадцать|тридцать) минут(?:у|ы)?$/u.exec(x);
  if(offer){
@@ -46,6 +48,7 @@ export function conversationResponse(memory,w,npc,choice,preferred,words,seq,for
  const bond=bondResponse(memory,w,npc,intent.kind,choice,seq);
  if(bond)return bond;
  if(choice!=='respond')return null;
+ const personal=personalityResponse(npc,intent.kind);if(personal)return personal;
  const items=openCommitments(memory,npc),meeting=items.find(a=>a.kind==='meeting'),promise=items.find(a=>a.kind==='promise');
  const id='turn-'+seq+'-agreement',reply='turn-'+seq+'-reply';
  const result=(line,record=null,updated=items,outcome=null,emotionRefs=[])=>({line:'— '+line,record,items:updated,outcome,emotionRefs});

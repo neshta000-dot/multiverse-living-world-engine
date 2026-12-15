@@ -111,14 +111,18 @@ export function applyRoutine(w,e,{playerStationary}){
  }
  if(npc.transit||npc.location!==r.location)return skip();
  if(r.kind==='activity'){
-  const chosen=activityChoice(npc,[r,...(r.alternatives||[])]);if(!chosen)return skip();
+  const candidates=[r,...(r.alternatives||[])];
+  // A tired artificial NPC may independently choose an already authored
+  // rest goal instead of the routine; no additional world resources acquired.
+  if(npc.personality&&npc.psychology?.fatigue>=600&&npc.psychology.goals.some(g=>g.id==='rest'&&g.mode==='rest')&&!candidates.some(c=>c.goal==='rest'))candidates.push({goal:'rest',activity:'делает перерыв и отдыхает'});
+  const chosen=activityChoice(npc,candidates);if(!chosen)return skip();
   cancelResearch(npc);cancelEconomy(w,npc.id);
   npc.activity=chosen.activity;
   npc.goalProgress??={};
   const old=Object.hasOwn(npc.goalProgress,chosen.goal)?npc.goalProgress[chosen.goal]:0;
   Object.defineProperty(npc.goalProgress,chosen.goal,{value:Math.min(100,old+1),enumerable:true,writable:true,configurable:true});
   activityExperience(npc,chosen.goal);
-  return finish(name(npc)+': '+chosen.activity+'.',npc.location,[npc.id]);
+  return {...finish(name(npc)+': '+chosen.activity+'.',npc.location,[npc.id]),activityGoal:chosen.goal};
  }
  const other=w.npcs.find(n=>n.id===r.other);
  if(other.transit||other.location!==npc.location)return skip();

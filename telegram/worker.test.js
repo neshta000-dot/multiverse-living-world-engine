@@ -1972,6 +1972,8 @@ test('Synthetic relationship lifecycle: earned friendship, adult mutual consent,
  assert.match(say('Готов обсуждать отношения'),/не возобновлять/);
  assert.equal(JSON.stringify(base),original);
  const real=structuredClone(ready);real.story_id='real-story';
+ assert.throws(()=>simulateTurn(real,{kind:'talk',npc:'n1',words:'Давай встречаться'}),/Invalid NPC personality/);
+ for(const n of real.simulation.npcs)delete n.personality;
  const ignored=simulateTurn(real,{kind:'talk',npc:'n1',words:'Давай встречаться'});
  assert.equal(bondHistory(ignored.state.memory,ignored.state.simulation.npcs[0]).history.length,bondHistory(real.memory,real.simulation.npcs[0]).history.length);
 });
@@ -2024,4 +2026,113 @@ test('Synthetic daily fatigue recovery is independent of time batching; real fix
  for(const t of [17,300,420,1000,1260,1300,1440]){advancePsychology(split,t,{dailyRest:true});split.minute=t;}
  assert.deepEqual(one.npcs,split.npcs);assert.ok(one.npcs[0].psychology.fatigue<700);
  advancePsychology(original,1440);assert.equal(original.npcs[0].psychology.fatigue,1000);
+});
+
+test('NPC personality: authored individual values, real professional practice, independent priorities, causal evolution and privacy',async()=>{
+ const {simulateTurn}=await import('./simulation.js');
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {personalityBias}=await import('./personality.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const s={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const original=JSON.stringify(s);let state=s;
+ function step(input,options={}){
+  const result=simulateTurn(state,input,{npcVariant:0,...options});
+  const scene=sceneFacts(state,result).map(r=>r.text).join('\n');state=result.state;return scene;
+ }
+ const say=(words,id='n1')=>step({kind:'talk',npc:id,words});
+ const npc=()=>state.simulation.npcs[0],exp=()=>npc().personality.experiences;
+ assert.deepEqual(simulateTurn(s,{kind:'menu'}).state,s);
+ assert.match(say('Что для тебя важно?'),/качество работы и верность слову/);
+ assert.match(say('Что для тебя важно?','n2'),/знания и осторожность/);
+ assert.equal(npc().personality.role,'artisan');
+ assert.equal(state.simulation.npcs[1].personality.role,'scholar');
+ assert.match(say('Какая у тебя цель?'),/устойчивый ритм/);
+ assert.match(say('Какие у тебя привычки?'),/ремесла/);
+ assert.equal(exp().practice.count,1);
+ const day1=exp().practice.count;
+ say('Я сделал много работы за тебя');assert.equal(exp().practice.count,day1);
+ const keep=()=>{say('Обещаю поговорить позже');say('Продолжим разговор')};
+ keep();keep();
+ assert.equal(exp().kept.count,1);
+ say('Обещаю поговорить позже');say('Не буду выполнять обещание');
+ say('Обещаю поговорить позже');say('Не буду выполнять обещание');
+ assert.equal(exp().breach.count,1);
+ assert.equal(state.simulation.npcs[1].personality.experiences.breach.count,0);
+ assert.ok(personalityBias(npc()).discipline>0);
+ for(let i=0;i<2;i++)step({kind:'wait',minutes:1440});
+ assert.equal(exp().practice.count,3);
+ const after=exp().practice.count;
+ assert.match(say('Какая у тебя цель?'),/закрепить мастерство/);
+ assert.match(say('Как ты изменился?'),/собраннее/);
+ assert.equal(exp().practice.count,after);
+ const all=records(state.memory);
+ assert.ok(all.some(r=>r.kind==='personality'&&r.text.includes('новый этап собственной цели')));
+ for(const r of all.filter(r=>r.kind==='personality')){
+  assert.equal(r.visibility,'hidden');assert.equal(r.refs.length,1);
+  assert.ok(all.some(a=>a.id===r.refs[0]));
+ }
+ assert.ok(!records(publicMemory(state.memory)).some(r=>r.kind==='personality'));
+ const archived=structuredClone(state);archived.memory.archive.push({summary:'archive',records:archived.memory.hidden_records.splice(0)});
+ assert.deepEqual(simulateTurn(archived,{kind:'status'}).state,archived);
+ const corrupted=structuredClone(state);corrupted.simulation.npcs[0].personality.experiences.practice.ref='no-such-event';
+ assert.throws(()=>simulateTurn(corrupted,{kind:'menu'}),/Invalid personality experience/);
+ const off=structuredClone(s);off.story_id='not-synthetic';
+ const unchanged=simulateTurn(off,{kind:'wait',minutes:1440});
+ assert.ok(unchanged.state.simulation.npcs.every(n=>!n.personality));
+ assert.equal(JSON.stringify(s),original);
+});
+
+test('Personality habit can choose an actual rest action instead of work, with no false progress',async()=>{
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const {refreshGoal}=await import('./psychology.js');
+ const s=diagnosticFixture();s.story_id='synthetic-server-save';
+ const w=s.simulation;w.events=[];w.minute=900;
+ const n=w.npcs[0];Object.assign(n,{name:'Мастер',goals:['craft','rest'],psychology:{fatigue:750,socialNeed:0,stress:0,sociability:30,persistence:70,caution:30,goals:[{id:'craft',mode:'work',base:800},{id:'rest',mode:'rest',base:0}],activeGoal:'rest'}});
+ refreshGoal(n);w.routines=[{id:'craft-time',kind:'activity',npc:'n1',location:'a',at:901,goal:'craft',activity:'занимается ремеслом'}];
+ const r=simulateTurn(s,{kind:'wait',minutes:1});
+ const after=r.state.simulation.npcs[0];
+ assert.equal(after.activity,'делает перерыв и отдыхает');
+ assert.equal(after.goalProgress.rest,1);assert.equal(after.personality.experiences.practice.count,0);
+ assert.equal(after.psychology.fatigue,451);
+ assert.ok(records(r.view.memory).some(x=>x.text.includes('делает перерыв')));
+ const real=structuredClone(s);real.story_id='different-synthetic-fixture';
+ const old=simulateTurn(real,{kind:'wait',minutes:1});
+ assert.equal(old.state.simulation.npcs[0].activity,'занимается ремеслом');
+});
+
+test('Telegram personality dialogues and goals persist in D1; AI sees no private character counters and restore is exact',async()=>{
+ const DB=d1(),log=[],calls=[];let seq=2900;
+ const AI={run:async(_m,o)=>{
+  const data=JSON.parse(o.messages[1].content);calls.push(data);
+  if(data.candidates)return {response:{candidate:data.candidates.find(c=>c.action===data.preferred)?.id??data.candidates[0].id}};
+  return {response:{variants:[]}};
+ }};
+ const run=u=>onGameUpdate({DB,AI},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>{const id=++seq;return run({update_id:id,callback_query:{id:'p'+id,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const snap=()=>JSON.parse(DB.sql.prepare('SELECT current FROM mlw_sandbox_v1').get().current);
+ const real=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['REAL PROFILE',...Array(7).fill(null)],memory:newMemory()})));
+  const original=real();
+  await msg('/sandbox');await click(button('sandbox_start:'));await msg('/sandbox');await click(button('sandbox_ai_offer:'));await click(button('sandbox_ai_enter:'));
+  assert.ok(snap().state.simulation.npcs.every(n=>n.personality===undefined));
+  const name=snap().state.simulation.npcs[0].name,say=t=>msg('Говорю '+name+': '+t);
+  await say('Расскажи о себе');assert.match(last().text,/Я мастер/);
+  await say('Какая у тебя цель?');assert.match(last().text,/устойчивый ритм/);
+  await msg('Жду 24 часа');await msg('Жду 24 часа');
+  assert.equal(snap().state.simulation.npcs[0].personality.experiences.practice.count,2);
+  await msg('Жду 5 минут'); // third day's work occurs at 00:04, not at midnight
+  assert.equal(snap().state.simulation.npcs[0].personality.experiences.practice.count,3);
+  await say('Какая у тебя цель?');assert.match(last().text,/закрепить мастерство/);
+  const before=snap();
+  await msg('Жду 24 часа');
+  assert.equal(snap().state.simulation.npcs[0].personality.experiences.practice.count,4);
+  await msg('/sandbox');await click(button('sandbox_restore_offer:'));await click(button('sandbox_restore:'));
+  assert.deepEqual(snap().state,before.state);
+  assert.doesNotMatch(JSON.stringify(calls),/REAL PROFILE|kind":"personality"|experiences|known_record_ids|подтверждённая профессиональная практика/);
+  assert.deepEqual(real(),original);
+ }finally{DB.sql.close()}
 });

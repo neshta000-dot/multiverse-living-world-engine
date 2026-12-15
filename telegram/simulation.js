@@ -7,9 +7,10 @@ import {validateResearch} from './research.js';
 import {validateDevelopment,developmentPlan,mentorAvailable,completeDevelopment,settleDevelopment,developmentPublic} from './progression.js';
 import {validateCombat,opponentPresent,permittedActions,resolveCombat,canRecover,recoverCombat,combatPublic} from './combat.js';
 import {validateSocial,advanceSocial} from './social.js';
-import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
+import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience,refreshGoal} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
+import {initializePersonalities,validatePersonality,recordPersonality,personalityBias} from './personality.js';
 import {bondInitiative} from './player-bonds.js';
 import {applyEmotionalOutcome} from './emotional-memory.js';
 import {conversationEnabled,conversationIntent,openCommitments,replaceCommitments,conversationResponse,commitmentEvents} from './conversation.js';
@@ -45,7 +46,7 @@ function validate(s){
  for(const e of w.events){
   if(e.effect!==undefined){const f=e.effect;if(e.kind!=='npc'||!f||!npcs.has(f.from)||!npcs.has(f.to)||f.from===f.to||!axes.includes(f.axis)||!int(f.delta,-20,20))fail('Invalid relation effect')}
  }
- for(const n of w.npcs)validatePsychology(n);
+ for(const n of w.npcs){validatePsychology(n);validatePersonality(n,w,memoryFor(s),conversationEnabled(s));}
  validateSocial(w);
  validateRoutines(w);
  validateResearch(w);
@@ -107,7 +108,14 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  let end=w.minute,move=null,weatherStop=false,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false,economic=null,partnerLost=false,civic=null,delegateLost=false,storyline=null,evidence=null;
  const start=w.minute;
  const conversations=conversationEnabled(next),obligationUpdates=new Map();
+ if(conversations)initializePersonalities(w);
  const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
+ let growthIndex=0;
+ const grow=(npc,kind,ref,at=w.minute)=>{
+  if(!conversations||!npc)return;
+  const r=recordPersonality(npc,kind,at,ref,'turn-'+seq+'-personality-'+(++growthIndex));
+  if(r){refreshGoal(npc);emit({...makeRecord(r.id,r.text,'hidden','personality',r.refs),at},[npc.id]);if(r.milestone)milestones.push('NPC personal goal');}
+ };
  const stopCombat=()=>{if(w.combat?.status==='active'&&!opponentPresent(w)){w.combat.status='interrupted';emit(makeRecord('turn-'+seq+'-combat-stop','Бой прерван: противник больше недоступен.','player','combat'));milestones.push('combat interrupted');}};
  if(input.kind==='choose'){
   const event=w.events.find(e=>e.id===w.pending),option=event?.options.find(o=>o.id===input.option);
@@ -175,8 +183,19 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
    continue;
   }
   if(e.routine){
+   const actor=w.npcs.find(n=>n.id===e.routine.npc);
+   const researchBefore=actor?.research?JSON.stringify([actor.research.control,actor.research.known,actor.research.created]):null;
    const outcome=applyRoutine(w,e,{playerStationary:!move});
    if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'npc'),outcome.witnesses);if(outcome.significant)milestones.push(e.routine.kind.startsWith('economy')?'economic event':e.routine.kind.startsWith('research')?'character development':'significant social event');}
+   if(conversations&&outcome&&actor){
+    const slot=e.routine,ref='event-'+e.id;
+    if(slot.kind==='activity'&&outcome.activityGoal&&actor.psychology?.goals.some(g=>g.id===outcome.activityGoal&&g.mode==='work'))grow(actor,'practice',ref);
+    if(slot.kind==='researchFinish'&&researchBefore!==null&&researchBefore!==JSON.stringify([actor.research.control,actor.research.known,actor.research.created]))grow(actor,'practice',ref);
+    if(slot.kind==='economyFinish'&&outcome.significant)grow(actor,'practice',ref);
+    if(slot.kind==='meet'&&slot.socialKind==='cooperate')for(const id of outcome.witnesses)grow(w.npcs.find(n=>n.id===id),'cooperation',ref);
+    if(slot.kind==='meet'&&slot.socialKind==='betray')grow(w.npcs.find(n=>n.id===slot.other),'breach',ref);
+    if(slot.kind==='meet'&&slot.socialKind==='reconcile')grow(actor,'repaired',ref);
+   }
    if(development&&!mentorAvailable(w,development))mentorLost=true;
    if(civic&&!w.npcs.some(n=>n.id===civic.leader&&n.location===w.location&&!n.transit))delegateLost=true;
    if(economic&&!economyPartnerPresent(w,economic,'player'))partnerLost=true;
@@ -249,6 +268,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   // Outgoing characters may make time for a concrete request without
   // abandoning their current job. Stress/exhaustion prohibitions still win.
   if(conversations&&conversationIntent(input.words)&&talk.temperament==='outgoing'&&plan.options.includes('respond')&&(talk.psychology?.fatigue??0)<700&&(talk.relations.trust??0)>=-20&&(talk.relations.suspicion??0)<35)plan.preferred='respond';
+  if(conversations&&conversationIntent(input.words)?.kind.startsWith('personality_')&&plan.options.includes('respond')&&(talk.psychology?.fatigue??0)<700&&(talk.relations.trust??0)>=0&&(talk.relations.suspicion??0)<35&&personalityBias(talk).openness>=-12)plan.preferred='respond';
   const choice=npcChoice===undefined?plan.preferred:npcChoice;reactionPlan=plan;
   if(!plan.options.includes(choice))fail('Invalid NPC choice');
   const messages={respond:'NPC выслушал обращение.',withdraw:'NPC прекратил общение.',observe:'NPC наблюдает.',pursue_goal:'NPC занят собственной целью.'};
@@ -271,6 +291,8 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
    const refs=contextual.record?[contextual.record.id]:['turn-'+seq+'-reply',...contextual.emotionRefs];
    const r=applyEmotionalOutcome(m,w,talk,contextual.outcome,seq,refs);
    emit(makeRecord(r.id,r.text,'hidden','emotion',r.refs),[talk.id]);
+   const kind=r.id.endsWith('-fulfilled')?'kept':r.id.endsWith('-broken')?'breach':r.id.endsWith('-reconciled')?'repaired':null;
+   if(kind)grow(talk,kind,r.id);
    milestones.push('NPC emotional memory');
   }
   if(contextual?.bond){
@@ -328,7 +350,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  let mem=m;
  for(let i=0;i<entries.length;i++){
   const item=entries[i],event=item.record.id.startsWith('event-')?w.events.find(e=>'event-'+e.id===item.record.id):null;
-  const result=recordTurn({...next,memory:mem},[item],{gameTime:gameTime(event?.due??end),significant:i===entries.length-1,milestones});
+  const result=recordTurn({...next,memory:mem},[item],{gameTime:gameTime(item.at??event?.due??end),significant:i===entries.length-1,milestones});
   mem=result.memory;
  }
  for(const [npc,ids] of witnesses){

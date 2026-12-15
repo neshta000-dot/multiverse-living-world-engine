@@ -1,3 +1,4 @@
+import {personalityBias} from './personality.js';
 // Bounded fictional NPC motivation model; never infer real-player psychology.
 // All state is private to the coordinator. Only observed actions become public.
 const clamp=x=>Math.max(0,Math.min(1000,x));
@@ -18,11 +19,12 @@ export function validatePsychology(n){
 export function rankGoals(n){
  const p=n.psychology;
  if(!p)return [];
+ const bias=personalityBias(n);
  return p.goals.map(g=>{
   const progress=Object.hasOwn(n.goalProgress||{},g.id)?n.goalProgress[g.id]:0;
   const score=g.mode==='rest'?g.base+2*p.fatigue+p.stress:
-   g.mode==='social'?g.base+2*p.socialNeed+5*p.sociability-p.stress:
-   g.base+5*p.persistence-p.fatigue-p.stress-10*progress;
+   g.mode==='social'?g.base+2*p.socialNeed+5*p.sociability-p.stress+5*bias.openness:
+   g.base+5*p.persistence-p.fatigue-p.stress-10*progress+5*bias.discipline;
   return {...g,score};
  }).sort((a,b)=>b.score-a.score|| (a.id<b.id?-1:a.id>b.id?1:0));
 }
@@ -82,13 +84,13 @@ export function meetingExperience(n){
 }
 export function psychologicalReaction(n){
  const p=n.psychology;if(!p)return null;
- const trust=n.relations.trust??0,suspicion=n.relations.suspicion??0;
+ const trust=n.relations.trust??0,suspicion=n.relations.suspicion??0,bias=personalityBias(n);
  if(p.stress>=850||suspicion>=60||(p.caution>=80&&trust<=0))return {options:['observe','withdraw'],preferred:'withdraw'};
  const goal=p.goals.find(g=>g.id===p.activeGoal);
  if(p.fatigue>=700&&goal?.mode==='rest')return {options:['observe','withdraw','pursue_goal'],preferred:'pursue_goal'};
  const options=['observe','respond','withdraw','pursue_goal'];
- const preferred=goal?.mode==='work'&&p.persistence>=65?'pursue_goal':
-  goal?.mode==='social'||p.sociability+trust-p.caution-suspicion>=15?'respond':'observe';
+ const preferred=goal?.mode==='work'&&p.persistence+bias.discipline>=65?'pursue_goal':
+  goal?.mode==='social'||p.sociability+trust-p.caution-suspicion+bias.openness>=15?'respond':'observe';
  return {options,preferred};
 }
 export function talkExperience(n,choice){
