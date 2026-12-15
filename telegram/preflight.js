@@ -1,3 +1,4 @@
+import {worldFromId,reviewWorldCompatibility} from './worlds.js';
 import {requestAIJson} from './ai-json.js';
 // Pregame only: player declarations are not established world facts.
 const clean=x=>typeof x==='string'?x.trim():'';
@@ -22,11 +23,24 @@ export function preflight(profile=[]){
  if(travel.some(v=>['да','yes','true'].includes(norm(v))))issues.push('Переходы между мирами после появления запрещены ядром. Уточни способность.');
  const energy=p.energy.filter(v=>!['нет','не указано'].includes(norm(v)));
  if(energy.length&&p.worldEnergy.length&&!energy.every(e=>p.worldEnergy.some(w=>same(e,w))))questions.push('Энергии персонажа и мира различаются. Нужен явно обоснованный механизм совместимости; автоматического преобразования нет.');
- if(!p.worldLaw.length)questions.push(labels.canon);
+ if(!p.worldLaw.length&&!worldFromId(p.world))questions.push(labels.canon);
  if(p.rawAbilities&&!p.limits)questions.push(labels.limits);
  if(p.rawAbilities&&!p.origin)questions.push(labels.origin);
  if(!p.rawAbilities)questions.push('Способности и снаряжение не указаны; ничего не назначено автоматически.');
- return {status:issues.length?'blocked':'unverified',issues,questions,sheet:p};
+ const generated=worldFromId(p.world);
+ let generatedReview=null;
+ if(generated){
+  const lineage=value(profile[0],'Раса').concat(value(profile[1],'Раса'));
+  const one=(xs,v)=>xs.find(x=>same(x.id,v)||same(x.name,v))?.id??v;
+  const e=energy.length===1?(same(energy[0],generated.laws.energy)?generated.laws.energy:energy[0]):energy.length?'multiple':null;
+  generatedReview=reviewWorldCompatibility(generated,{worldId:p.world,era:generated.spec.era,timeline:generated.spec.timeline,lineage:lineage.length===1?one(generated.peoples,lineage[0]):'unspecified',energy:e,abilities:p.abilities.map(v=>one(generated.techniques,v)),equipment:p.equipment.concat(p.inventory).map(v=>one(generated.items,v)),crossWorld:travel.some(v=>['да','yes','true'].includes(norm(v))),facts:[]});
+  if(lineage.length!==1){generatedReview.issues=generatedReview.issues.filter(x=>x!=='Происхождение отсутствует в этом мире.');generatedReview.questions.push('Укажи одну расу отдельной строкой «Раса: …».');generatedReview.status=generatedReview.issues.length?'blocked':'needs_confirmation';}
+  if(p.worldEnergy.some(v=>!same(v,generated.laws.energy??'нет')))generatedReview.issues.push('Заявленная энергия мира не совпадает с оригинальным пакетом.');
+  if(generatedReview.issues.length)generatedReview.status='blocked';
+  issues.push(...generatedReview.issues);questions.push(...generatedReview.questions);
+  questions.push('Проверены только структурные поля оригинального мира. Свободный текст, предыстория и получение сил требуют отдельной проверки.');
+ }
+ return {generatedReview,status:issues.length?'blocked':'unverified',issues,questions,sheet:p};
 }
 export const reviewInput=profile=>JSON.stringify({world:clean(profile[1]),powers:clean(profile[3])});
 export const reviewLabels=flags=>flags.map(k=>labels[k]);

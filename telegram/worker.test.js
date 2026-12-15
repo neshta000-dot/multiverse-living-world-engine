@@ -856,3 +856,58 @@ test('Telegram storyline diagnostic never saves synthetic plots, calls AI or cha
   assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
  }finally{DB.sql.close()}
 });
+
+test('Original world generator: reproducible laws, explicit compatibility and integrated disposable state',async()=>{
+ const {generateWorld,worldFromId,compileWorld,reviewWorldCompatibility}=await import('./worlds.js');
+ const {worldDiagnostics}=await import('./world-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ assert.ok(Object.values(worldDiagnostics().checks).every(Boolean));
+ for(const seed of [0,42,4294967295])for(const genre of ['fantasy','science','modern'])for(const era of ['early','late'])for(const timeline of ['canonical','alternate']){
+  const definition=generateWorld({seed,genre,era,timeline});
+  assert.deepEqual(worldFromId(definition.id),definition);
+  const state={storyStatus:'active',story_id:'synthetic-world-test',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(definition)};
+  const before=JSON.stringify(state);
+  assert.deepEqual(simulateTurn(state,{kind:'menu'}).state,state);
+  assert.ok(simulateTurn(state,{kind:'wait',minutes:50}).state.simulation.minute===50);
+  assert.equal(JSON.stringify(state),before);
+  assert.equal(preflight(['Test | 27 | Раса: human',definition.id]).generatedReview.status,'compatible');
+ }
+ const d=generateWorld({seed:42,genre:'modern',era:'early',timeline:'canonical'});
+ assert.equal(preflight(['Test | 27 | Раса: human',d.id,null,'Энергия: aether']).status,'blocked');
+ assert.equal(preflight(['Test | 27',d.id]).generatedReview.status,'needs_confirmation');
+ assert.equal(preflight(['Test | 27','External setting']).status,'unverified');
+ assert.equal(worldFromId('original-modern-000-early-canonical'),null);
+ assert.equal(reviewWorldCompatibility(null,{}).status,'unverified');
+ assert.throws(()=>compileWorld({...d,laws:{...d.laws,crossWorld:true}}),/Invalid world/);
+});
+test('Telegram world diagnostic and previews are read-only, independent of actual player',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  const row=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 WHERE telegram_id=?').get('42');
+  const before=row();
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_worlds'));
+  assert.equal((last().text.match(/✅/g)||[]).length,15);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER/);
+  assert.match(last().text,/История не запущена/);
+  assert.deepEqual(row(),before);
+  await click(button('menu'));const menuBefore=row();
+  await click(button('catalog'));await click(button('wp:fantasy:42:early:canonical'));
+  assert.match(last().text,/original-fantasy-16-early-canonical/);
+  assert.match(last().text,/История не запущена/);
+  await click(button('wp:fantasy:43:early:canonical'));
+  await click(button('wp:fantasy:43:late:canonical'));
+  await click(button('wp:fantasy:43:late:alternate'));
+  assert.match(last().text,/original-fantasy-17-late-alternate/);
+  assert.ok(last().reply_markup.inline_keyboard.flat().every(b=>Buffer.byteLength(b.callback_data)<=64));
+  assert.deepEqual(row(),menuBefore);assert.equal(calls,0);
+ }finally{DB.sql.close()}
+});

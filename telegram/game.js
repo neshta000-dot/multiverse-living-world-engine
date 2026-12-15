@@ -1,3 +1,5 @@
+import {worldDiagnostics} from './world-diagnostics.js';
+import {generateWorld,worldPreview} from './worlds.js';
 import {storylineDiagnostics} from './storyline-diagnostics.js';
 import {geographyDiagnostics} from './geography-diagnostics.js';
 import {politicsDiagnostics} from './politics-diagnostics.js';
@@ -25,7 +27,7 @@ const ENGINE_HASH=RELEASE.engineHash;
 const CONFIG_HASH=RELEASE.configHash;
 const RELEASE_PATH='releases/v'+RELEASE.version+'/';
 const SECTION=[
- ['Личность','Имя | возраст (18+) | пол, раса, внешность, голос, характер, привычки. Первые два поля обязательны.'],
+ ['Личность','Имя | возраст (18+) | пол, раса, внешность, голос, характер, привычки. Первые два поля обязательны. Для оригинального мира укажи отдельно «Раса: …».'],
  ['Мир и появление','Мир | эпоха, таймлайн, дата, место, способ появления и роль. Название мира обязательно. По желанию отдельными строками: Энергия мира: …; Законы мира: …'],
  ['Биография','Семья, клан, организация, статус, образование, профессия, предыстория и секреты.'],
  ['Способности','Стартовые силы и ограничения — свободный текст или отдельные строки: Способности: …; Энергия: …; Происхождение: …; Потенциал: …; Ограничения: …; Снаряжение: …; Инвентарь: …; Сила: …; Скорость: …; Переходы между мирами: нет/да. Неуказанное не назначается.'],
@@ -194,8 +196,8 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
  const explicit=['update','migrate'].includes(a)||apply;
  const decision=migrationDecision(s,release,explicit);
- const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','diagnostics_dynamic','diagnostics_living','diagnostics_psychology','diagnostics_social','diagnostics_combat','diagnostics_development','diagnostics_research','diagnostics_economy','diagnostics_politics','diagnostics_geography','diagnostics_storylines','status','skills','inventory','equipment','time','location','pause','skip'];
- const safe=safeActions.includes(a)||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
+ const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','diagnostics_dynamic','diagnostics_living','diagnostics_psychology','diagnostics_social','diagnostics_combat','diagnostics_development','diagnostics_research','diagnostics_economy','diagnostics_politics','diagnostics_geography','diagnostics_storylines','diagnostics_worlds','catalog','status','skills','inventory','equipment','time','location','pause','skip'];
+ const safe=safeActions.includes(a)||a.startsWith('wp:')||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
  const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
  if(decision!=='current'){
   if(decision==='auto'&&(!safe||a==='menu'||explicit)||decision==='confirm'&&apply){
@@ -226,12 +228,19 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   if(a==='continue')await display('Нет активной истории. Анкета доступна через «Новая реинкарнация».');
   return menu();
  }
- if(['catalog','archive','settings','admin','help','privacy','update_settings','rules','save'].includes(a)&&s.screen!=='menu'){if(!await change({...s,screen:'menu',pendingPref:null}))return;}
+ if(['archive','settings','admin','help','privacy','update_settings','rules','save'].includes(a)&&s.screen!=='menu'){if(!await change({...s,screen:'menu',pendingPref:null}))return;}
  if(a==='new'||a==='edit_profile'){
   if(!await change({...s,screen:'draft',section:a==='edit_profile'||s.confirmed?0:s.section,confirmed:false,compatibilityReview:null}))return;
   return section();
  }
- if(a==='catalog')return display(header('КАТАЛОГ МИРОВ')+'Фэнтези, научная фантастика, современность, магическая академия, космические миры, оригинальные вселенные. Любой мир можно указать в анкете вручную.',[['Перейти к анкете','new'],...BACK]);
+ if(a==='catalog')return display(header('КАТАЛОГ МИРОВ')+'Предварительный просмотр оригинальных миров. Можно изменить эпоху, линию и числовой ключ генерации. Внешний канон не проверяется автоматически.',[['Фэнтези','wp:fantasy:42:early:canonical'],['Научная фантастика','wp:science:42:late:canonical'],['Современность','wp:modern:42:late:canonical'],['Перейти к анкете','new'],...BACK]);
+ if(a.startsWith('wp:')){
+  const m=/^wp:(fantasy|science|modern):(\d{1,10}):(early|late):(canonical|alternate)$/.exec(a);
+  if(!m||Number(m[2])>4294967295)return display('Неизвестный вариант мира.',[['Каталог миров','catalog'],...BACK]);
+  const spec={genre:m[1],seed:Number(m[2]),era:m[3],timeline:m[4]},p=worldPreview(generateWorld(spec));
+  const link=(seed,era,timeline)=>'wp:'+spec.genre+':'+seed+':'+era+':'+timeline;
+  return display(header('ОРИГИНАЛЬНЫЙ МИР')+p.name+' · '+p.genre+'\nКлюч: '+spec.seed+'\nЭпоха: '+p.era+' · год '+p.year+'\nЛиния: '+p.timeline+'\nЭнергия: '+p.energy+' · предел '+p.energyCap+'\n'+p.physical+'\n'+p.technology+'\nНароды: '+p.peoples.join(', ')+'\nКультуры: '+p.cultures.join(', ')+'\nПоселения: '+p.locations.join(', ')+'\n\nИстория мира:\n'+p.history.join('\n')+'\n\nКод для первого поля раздела «Мир и появление»:\n'+p.id+'\n\nПросмотр не сохраняется и не выбирает мир. История не запущена.',[['Другой ключ',link((spec.seed+1)>>>0,spec.era,spec.timeline)],['Другая эпоха',link(spec.seed,spec.era==='early'?'late':'early',spec.timeline)],['Другая временная линия',link(spec.seed,spec.era,spec.timeline==='canonical'?'alternate':'canonical')],['Каталог миров','catalog'],...BACK]);
+ }
  if(a==='profile'){if(validSection(0,clean(s.profile[0]))&&validSection(1,clean(s.profile[1]))&&s.screen!=='review'&&!s.confirmed){if(!await change({...s,screen:'review'}))return;}return preview();}
  if(a==='confirm_profile'){
   if(s.screen!=='review'||!validSection(0,clean(s.profile[0]))||!validSection(1,clean(s.profile[1])))return display('Сначала заполни обязательные поля и открой предварительный просмотр.',[['Анкета','new'],...BACK]);
@@ -338,7 +347,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a==='diagnostics'){
   let checks;try{checks=runDiagnostics()}catch{return display('Тест движка не пройден. Игровые данные не изменены.',BACK)}
   const names={clock:'Игровое время',world:'Независимые события',decisions:'Остановка перед выбором',privacy:'Скрытые сведения и знания NPC',npc:'Реакции и отношения NPC',memory:'Память и запрос контрольной точки',isolated:'Изоляция от анкеты'};
-  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],['Проверить повествование','diagnostics_narrative'],['Проверить свободные действия','diagnostics_dynamic'],['Проверить живой мир','diagnostics_living'],['Проверить психологию NPC','diagnostics_psychology'],['Проверить отношения NPC','diagnostics_social'],['Проверить боевой движок','diagnostics_combat'],['Проверить развитие персонажа','diagnostics_development'],['Проверить исследования и развитие NPC','diagnostics_research'],['Проверить экономику и инвентарь','diagnostics_economy'],['Проверить политику и фракции','diagnostics_politics'],['Проверить географию и природу','diagnostics_geography'],['Проверить события и сюжетные линии','diagnostics_storylines'],...BACK]);
+  return display(header('ПРОВЕРКА ИГРОВОГО ДВИЖКА')+'Искусственное тестовое состояние, не твоя история.\n\n'+Object.entries(checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n')+'\n\nИстория не запущена. Результаты не сохранены в игровой памяти.',[['Проверить ИИ на искусственном примере','diagnostics_ai'],['Проверить повествование','diagnostics_narrative'],['Проверить свободные действия','diagnostics_dynamic'],['Проверить живой мир','diagnostics_living'],['Проверить психологию NPC','diagnostics_psychology'],['Проверить отношения NPC','diagnostics_social'],['Проверить боевой движок','diagnostics_combat'],['Проверить развитие персонажа','diagnostics_development'],['Проверить исследования и развитие NPC','diagnostics_research'],['Проверить экономику и инвентарь','diagnostics_economy'],['Проверить политику и фракции','diagnostics_politics'],['Проверить географию и природу','diagnostics_geography'],['Проверить события и сюжетные линии','diagnostics_storylines'],['Проверить генерацию миров','diagnostics_worlds'],...BACK]);
  }
  if(a==='diagnostics_ai'){
   if(s.lastDiagnosticAIAt&&Date.now()-s.lastDiagnosticAIAt<60000)return display('Повторная проверка ИИ доступна через минуту.',[['Проверка движка','diagnostics'],...BACK]);
@@ -385,6 +394,12 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
   return display(header('ПРОВЕРКА ОТНОШЕНИЙ NPC')+'Искусственные взрослые персонажи. Ограниченная модель социальных событий.\n\n'+report+'\n\nТест не сохраняется. Игровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
  }
+ if(a==='diagnostics_worlds'){
+  let result;try{result=worldDiagnostics()}catch{return display('Тест генерации мира не пройден. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);}
+  const names={generation:'Воспроизводимая генерация оригинальных миров',genres:'Разные законы фэнтези, фантастики и современности',eras:'Исторические эпохи и доступные технологии',cultures:'Народы, культуры и поселения',timelines:'Различие основной и альтернативной истории мира',energy:'Ограничения энергии, способностей и снаряжения',compatibility:'Проверка происхождения, эпохи и законов',canon:'Отказ подтверждать неизвестный внешний канон',noGrants:'Отсутствие автоматической выдачи сил и имущества',geography:'Подключение географии, климата и ресурсов',subsystems:'Единая работа экономики, дипломатии, NPC и отношений',development:'Подключение развития, исследований и боевых ограничений',story:'Сюжетные возможности, последствия и память',integrity:'Контроль согласованности правил мира',isolation:'Изоляция теста'};
+  const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
+  return display(header('ПРОВЕРКА ГЕНЕРАЦИИ МИРОВ')+'Искусственные оригинальные миры. Ограниченная процедурная модель.\n\n'+report+'\n\nТест не сохраняется. Игровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
+ }
  if(a==='diagnostics_storylines'){
   let result;try{result=storylineDiagnostics()}catch{return display('Тест сюжетных линий не пройден. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);}
   const names={opportunities:'Возникновение событий по состоянию мира и ресурсов',choice:'Добровольное принятие, отказ и отказ от продолжения задания',evidence:'Выполнение задания только по подтверждённому действию',deadline:'Истечение сроков, пропущенные возможности и неудачи',autonomy:'Независимое решение задач и развитие целей NPC',consequence:'Отложенные последствия и отсутствие повторной награды',branches:'Альтернативные ветки по подтверждённым исходам',timelines:'Разделение заданных канонических и альтернативных линий',chance:'Условная вероятность без повторного розыгрыша',diplomacy:'Связь с дипломатическими событиями',discovery:'Обнаружение местных возможностей и скрытые линии',interruption:'Пауза и остановка перед решением без выполнения задания',memory:'Причинная память и запрос контрольной точки',isolation:'Изоляция теста'};
@@ -429,8 +444,9 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  }
  if(a==='compatibility'){
   const p=preflight(s.profile),r=s.compatibilityReview;
+  const generated=p.generatedReview?'\n\nОригинальный пакет: '+({compatible:'структурная совместимость подтверждена',needs_confirmation:'нужны уточнения и подтверждение',blocked:'обнаружен конфликт'}[p.generatedReview.status]||'не проверен')+'. Это не разрешение запуска.':'';
   const hints=r?.input===reviewInput(s.profile)&&Array.isArray(r.flags)?'\n\nРекомендации ИИ (не проверенный канон):\n'+(reviewLabels(r.flags).join('\n')||'Дополнительные вопросы не найдены; это не подтверждение совместимости.'):'';
-  return display(header('СОВМЕСТИМОСТЬ')+(p.issues.length?'⛔ Обнаружены блокирующие условия:\n'+p.issues.join('\n'):'Обязательные поля заполнены. Полная совместимость ещё не подтверждена.')+'\n\n'+p.questions.join('\n')+hints+'\n\nИстория не запущена.',[...(!p.issues.length?[['Проверка ИИ','ai_review_offer']]:[]),['Профиль','profile'],['Изменить анкету','edit_profile'],...BACK]);
+  return display(header('СОВМЕСТИМОСТЬ')+(p.issues.length?'⛔ Обнаружены блокирующие условия:\n'+p.issues.join('\n'):'Обязательные поля заполнены. Полная совместимость ещё не подтверждена.')+'\n\n'+p.questions.join('\n')+generated+hints+'\n\nИстория не запущена.',[...(!p.issues.length?[['Проверка ИИ','ai_review_offer']]:[]),['Профиль','profile'],['Изменить анкету','edit_profile'],...BACK]);
  }
  if(a==='ai_review_offer')return display('Разрешить отправку только разделов «Мир и появление» и «Способности» в Cloudflare Workers AI для поиска вопросов совместимости? Не передаются идентификатор, токен, память, биография и другие разделы. Не вводи реальные личные данные в эти поля. Результат рекомендательный, анкету и историю не изменяет.',[['Разрешить эту проверку','ai_review_run'],['Отмена','compatibility']]);
  if(a==='ai_review_run'){

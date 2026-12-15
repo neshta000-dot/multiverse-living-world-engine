@@ -1,3 +1,4 @@
+import {validateWorldRules,worldPreview} from './worlds.js';
 import {validateStorylines,materializeStorylines,applyStoryline,storylinePlan,completeStoryline,fulfillStorylines,discoverStorylines,storylinesPublic} from './storylines.js';
 import {validateGeography,knownLocation,travelPlan,travelBlockedAt,materializeNature,applyNature,explore,geographyPublic} from './geography.js';
 import {validatePolitics,materializePolitics,applyPolitics,canEnter,civicPlan,completeCivic,rewardCivicWork,politicsPublic} from './politics.js';
@@ -50,6 +51,7 @@ function validate(s){
  validatePolitics(w);
  validateCombat(w);
  validateDevelopment(w);
+ validateWorldRules(w);
  if(w.pending!==null&&!w.events.some(e=>e.id===w.pending&&e.kind==='decision'&&!e.done&&e.due===w.minute))fail('Invalid pending decision');
  if(memoryFor(s).pending_reconstruction||memoryFor(s).contradictions.length)fail('Memory requires reconciliation');
  if(memoryFor(s).working.phase==='active'&&memoryFor(s).working.game_time!==gameTime(w.minute))fail('Clock-memory conflict');
@@ -87,7 +89,7 @@ function makeRecord(id,text,visibility,kind,refs=[]){
 function publicView(s){
  const w=s.simulation;
  const e=w.events.find(e=>e.id===w.pending);
- return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{}),...(w.economy?{economy:economyPublic(w)}:{}),...(w.politics?{politics:politicsPublic(w)}:{}),...(w.geography?{geography:geographyPublic(w)}:{}),...(w.storylines?{storylines:storylinesPublic(w)}:{})};
+ return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{}),...(w.economy?{economy:economyPublic(w)}:{}),...(w.politics?{politics:politicsPublic(w)}:{}),...(w.geography?{geography:geographyPublic(w)}:{}),...(w.storylines?{storylines:storylinesPublic(w)}:{}),...(w.worldDefinition?{world:worldPreview(w.worldDefinition)}:{})};
 }
 export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const src=validate(s);
