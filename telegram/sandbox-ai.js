@@ -6,6 +6,7 @@ import {renderScene,sceneFacts} from './narrative.js';
 import {simulateTurn} from './simulation.js';
 import {prosePreview,proseFailureText} from './dynamic.js';
 import {dialogueContext,speechIntent,sceneAtmosphere} from './immersion.js';
+import {renderCleanScene} from './story-render.js';
 const exact=(o,keys)=>Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const source=s=>s?.story_id==='synthetic-server-save'&&s?.consentAt==='synthetic'&&s?.confirmed===true&&s?.storyStatus==='active';
 // Restrict response variants by broad speech act; no actual player text leaves this module.
@@ -67,7 +68,15 @@ export function phraseOptions(r){
  }
  return [...new Set(variants)];
 }
-export async function sandboxAITurn(state,input,ai,{literary=false}={}){
+function storyPhraseOptions(r){
+ if(r.id.endsWith('-observation')&&r.text==='Осмотр местности завершён.')return ['Ты заканчиваешь осмотр окрестностей.','Ты завершаешь осмотр местности.'];
+ const options=phraseOptions(r);
+ // In the clean interface favor natural alternatives; unknown shapes retain
+ // their exact text. No authored fact can be omitted by the model.
+ if(options.length>1&&r.kind==='world'&&r.id.endsWith('-nature')&&options.length===3)return [options[2]];
+ return options.length>1?options.slice(1):options;
+}
+export async function sandboxAITurn(state,input,ai,{literary=false,clean=false}={}){
  if(!source(state))throw Error('Synthetic state required');
  let result=simulateTurn(state,input,{npcVariant:0}),dialogue='not-needed',prose='not-needed';
  if(!result.changed)return {...result,scene:renderScene(state,result)};
@@ -94,7 +103,7 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
  let wording=null;
  // Large scenes retain all engine facts and skip expensive model selection.
  if(!literary&&facts.length&&facts.length<=18){
-  const options=facts.map((r,i)=>({index:i,kind:r.kind,variants:phraseOptions(r)}));
+  const options=facts.map((r,i)=>({index:i,kind:r.kind,variants:clean?storyPhraseOptions(r):phraseOptions(r)}));
   if(options.some(o=>o.variants.length>1)){
    try{
     const pick=await requestAIJson(ai,{
@@ -110,6 +119,10 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
  }
  // Prose mode always has a fluent, deterministic representation of the
  // approved facts. Unknown record shapes remain verbatim; no fact is dropped.
+ if(clean){
+  if(!wording)wording=facts.map(r=>storyPhraseOptions(r)[0]);
+  return {...result,scene:renderCleanScene(state,result,facts,wording),dialogue,prose};
+ }
  if(literary)wording=facts.map(r=>phraseOptions(r).at(-1));
  let scene=renderScene(state,result,wording);
  if(literary){

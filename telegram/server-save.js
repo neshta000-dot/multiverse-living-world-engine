@@ -65,12 +65,12 @@ export function serverSave(db,{owner=null}={}){
    return r.meta.changes===1;
   },
   async read(id){return current(id,await row(id))},
-  async commit(id,revision,request,input,{useAI=false,ai=null,literary=false}={}){
+  async commit(id,revision,request,input,{useAI=false,ai=null,literary=false,clean=false}={}){
    ensure(int(revision)&&int(request));
    const r=await row(id),old=await current(id,r);
    if(request===r.last_request)return {status:'duplicate',revision:r.revision,response:old.response};
    if(request<r.last_request||revision!==r.revision)return {status:'stale',revision:r.revision};
-   const result=owner&&useAI?await sandboxAITurn(old.state,input,ai,{literary}):simulateTurn(old.state,input,{npcVariant:0});
+   const result=owner&&useAI?await sandboxAITurn(old.state,input,ai,{literary,clean}):simulateTurn(old.state,input,{npcVariant:0});
    if(!result.changed)return {status:'unchanged',revision:r.revision};
    // Mark a checkpoint only in the exact payload whose atomic write contains the full state.
    if(result.checkpointDue.length)result.state.memory=markCheckpoint(result.state.memory,result.checkpointDue);

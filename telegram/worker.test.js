@@ -1123,6 +1123,15 @@ test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempote
   const fragmentSave=snap(),fragmentCount=calls.length;
   await run(fragmentUpdate);assert.equal(calls.length,fragmentCount);assert.deepEqual(snap(),fragmentSave);
   mode='error';await msg('/test_prose осматриваюсь');assert.match(last().text,/квоты или частоты запросов/);assert.match(last().text,/На равнине ясно\./);
+  mode='valid';const cleanUpdate=update('/test_story осматриваюсь');const beforeClean=snap();await run(cleanUpdate);
+  const cleanSave=snap(),cleanCalls=calls.length;
+  assert.equal(cleanSave.state.simulation.turn,beforeClean.state.simulation.turn+1);
+  assert.match(last().text,/Ты завершаешь осмотр местности|Ты заканчиваешь осмотр окрестностей/);
+  assert.match(last().text,/В темноте различать детали окружения труднее/);
+  assert.doesNotMatch(last().text,/Сейчас тёмное время суток|Литературный ИИ-черновик|Попыток генерации|ИИ: проверенные|Причина:/);
+  assert.equal((last().text.match(/На равнине ясно\./g)||[]).length,1);
+  await run(cleanUpdate);assert.equal(calls.length,cleanCalls);assert.deepEqual(snap(),cleanSave);
+  mode='error';await msg('/test_story осматриваюсь');assert.match(last().text,/В темноте/);assert.doesNotMatch(last().text,/квоты|резервное повествование|Причина:/i);
   assert.doesNotMatch(JSON.stringify(calls),/SECRET RAW|REAL PLAYER|telegram_id|consentAt|synthetic-server-save/);
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').get(),real);
  }finally{DB.sql.close()}
@@ -1324,4 +1333,40 @@ test('Canonical synthetic perception is linked to confirmed turns, private-free,
  const noChange=simulateTurn(talk.state,{kind:'menu'});assert.deepEqual(noChange.state,talk.state);
  const real=simulateTurn({...s,story_id:'not-sandbox'},{kind:'observe'});
  assert.ok(!records(real.state.memory).some(r=>r.kind==='perception'));
+});
+
+test('Clean story narration combines verified dialogue and environmental facts without draft duplication',async()=>{
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {sandboxAITurn}=await import('./sandbox-ai.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const {renderCleanScene}=await import('./story-render.js');
+ const s={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const before=JSON.stringify(s);
+ let calls=0;
+ const ai={run:async(_m,o)=>{
+  calls++;assert.ok(o.response_format,'Clean mode must not call free prose generation');
+  const data=JSON.parse(o.messages[1].content);
+  assert.doesNotMatch(JSON.stringify(data),/SECRET RAW|PRIVATE_SYNTHETIC/);
+  if(o.response_format.json_schema.properties.candidate)return {response:{candidate:'respond:2'}};
+  return {response:{variants:data.options.map(x=>x.variants.length-1)}};
+ }};
+ const talk=await sandboxAITurn(s,{kind:'talk',npc:'n1',words:'Привет! SECRET RAW'},ai,{clean:true});
+ const reply=sceneFacts(s,talk).find(r=>r.id.endsWith('-reply'));
+ assert.ok(reply);assert.match(talk.scene,/— Здравствуй\. Чем могу помочь\?/);
+ assert.equal((talk.scene.match(/— Здравствуй\. Чем могу помочь\?/g)||[]).length,1);
+ assert.match(talk.scene,/Произносит реплику разговорным тоном/);
+ assert.doesNotMatch(talk.scene,/SECRET RAW|ИИ:|ИИ-черновик|Попыток генерации/);
+ assert.equal(talk.state.simulation.turn,1);assert.equal(JSON.stringify(s),before);
+ const r=await sandboxAITurn(talk.state,{kind:'observe'},ai,{clean:true});
+ assert.match(r.scene,/В темноте различать детали окружения труднее/);assert.doesNotMatch(r.scene,/Сейчас тёмное время суток/);
+ assert.match(r.scene,/Температура воздуха — 16 °C/);assert.match(r.scene,/На равнине ясно/);
+ assert.ok(calls>=2);
+ const hugeFacts=[{id:'x',text:'Новый важный факт.',kind:'world'},{id:'y',text:'Новый важный факт.',kind:'world'}];
+ const mock={...r,view:{...r.view,decision:{text:'Выбери путь',options:[{id:'a',text:'Ждать'},{id:'b',text:'Уйти'}]}}};
+ const scene=renderCleanScene(s,mock,hugeFacts);
+ // Distinct confirmed events can repeat; only presentation duplication is eliminated.
+ assert.equal((scene.match(/Новый важный факт\./g)||[]).length,2);
+ assert.match(scene,/Выбери путь[\s\S]*• Ждать[\s\S]*• Уйти/);
+ assert.ok(scene.endsWith('Какое решение принимаешь?'));
+ await assert.rejects(()=>sandboxAITurn({...s,story_id:'outside-sandbox'},{kind:'observe'},ai,{clean:true}),/Synthetic state required/);
 });

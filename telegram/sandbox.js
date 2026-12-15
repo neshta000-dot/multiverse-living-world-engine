@@ -8,7 +8,7 @@ import {parseFreeAction} from './dynamic.js';
 const back=[['0. Главное меню','menu']];
 const nav=[['Состояние полигона','sandbox_view'],...back];
 const banner='🧪 ИГРОВОЙ ПОЛИГОН · Искусственный персонаж\n\n';
-const notice='Личная история не запускается. Не вводи личные данные. Тестовые ходы сохраняются отдельно в D1. /test — без ИИ. /test_ai — добровольная проверка ИИ на текущем учебном ходе: Workers AI получает только факты искусственного мира, варианты фраз, категории текущего и до трёх прошлых обращений к этому NPC, его разрешённые прошлые реплики и открытые условия сцены; твой текст и личная анкета не передаются. /test_prose — дополнительно литературный черновик ИИ с модельной проверкой (не канон).';
+const notice='Личная история не запускается. Не вводи личные данные. Тестовые ходы сохраняются отдельно в D1. /test — без ИИ. /test_ai — добровольная проверка ИИ на текущем учебном ходе: Workers AI получает только факты искусственного мира, варианты фраз, категории текущего и до трёх прошлых обращений к этому NPC, его разрешённые прошлые реплики и открытые условия сцены; твой текст и личная анкета не передаются. /test_prose — диагностический литературный черновик ИИ с модельной проверкой (не канон). /test_story — единая сцена с разрешёнными формулировками и репликами ИИ, без отдельного черновика и технического отчёта.';
 async function key(id,session){
  const x=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('sandbox-v1:'+id+':'+session))),b=>b.toString(16).padStart(2,'0')).join('').slice(0,32);
  return 'test-'+[x.slice(0,8),x.slice(8,12),x.slice(12,16),x.slice(16,20),x.slice(20)].join('-');
@@ -58,8 +58,8 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
  const items=v.economy?.inventory.map(i=>i.name+' ×'+i.quantity).join(', ')||'Пусто';
  const quests=v.storylines?.map(q=>q.title+' — '+q.status).join('\n')||'Нет известных заданий';
  const choice=v.decision?'\n\n'+v.decision.text+'\n'+v.decision.options.map(o=>'• /test '+o.text).join('\n'):'';
- if(action==='sandbox_view')return text('Учебный мир: '+v.world.name+'\n'+v.location+' · '+v.time+'\nХод: '+saved.state.simulation.turn+' · Ревизия: '+saved.revision+'\nСредства: '+v.economy.cash+' '+v.economy.currency+'\nИнвентарь: '+items+'\nЗадания: '+quests+(saved.response?'\n\nПоследняя сохранённая сцена:\n'+saved.response:'')+'\n\nСвободные действия: /test осматриваюсь, /test жду 5 минут, /test исследую окрестности. ИИ: /test_ai осматриваюсь. Черновик: /test_prose осматриваюсь.\n'+notice+choice,buttons);
- if(!['sandbox_turn','sandbox_turn_ai','sandbox_turn_prose'].includes(action))return text('Открой /sandbox.',buttons);
+ if(action==='sandbox_view')return text('Учебный мир: '+v.world.name+'\n'+v.location+' · '+v.time+'\nХод: '+saved.state.simulation.turn+' · Ревизия: '+saved.revision+'\nСредства: '+v.economy.cash+' '+v.economy.currency+'\nИнвентарь: '+items+'\nЗадания: '+quests+(saved.response?'\n\nПоследняя сохранённая сцена:\n'+saved.response:'')+'\n\nСвободные действия: /test осматриваюсь, /test жду 5 минут, /test исследую окрестности. ИИ: /test_ai осматриваюсь. Черновик: /test_prose осматриваюсь. Игровая сцена: /test_story осматриваюсь.\n'+notice+choice,buttons);
+ if(!['sandbox_turn','sandbox_turn_ai','sandbox_turn_prose','sandbox_turn_story'].includes(action))return text('Открой /sandbox.',buttons);
  if(!Number.isSafeInteger(request)||request<0||request<saved.request)return text('Запрос устарел. Открой /sandbox.',buttons);
  if(request===saved.request)return text(saved.response||'Запрос уже обработан.',buttons);
  const input=parseFreeAction(saved.state,raw);
@@ -67,7 +67,7 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
  // Validate the action before calling the atomic write. Database errors propagate
  // to the Worker for retry; don't falsely report success on an uncertain write.
  try{simulateTurn(saved.state,input,{npcVariant:0})}catch{return text('Действие недоступно по правилам учебного мира. Состояние не изменено.',buttons)}
- const r=await store.commit(sid,saved.revision,request,input,{useAI:action!=='sandbox_turn',ai,literary:action==='sandbox_turn_prose'});
+ const r=await store.commit(sid,saved.revision,request,input,{useAI:action!=='sandbox_turn',ai,literary:action==='sandbox_turn_prose',clean:action==='sandbox_turn_story'});
  if(r.status==='committed'||r.status==='duplicate')return text(r.response+'\n\n✅ Тестовый ход сохранён. Личная история не запущена.',nav);
  return text('Ход не записан. Открой /sandbox и уточни действие.',nav);
 }
