@@ -50,7 +50,15 @@ const lookup=new Map([
  ['как ты изменился','growth'],['как ты изменилась','growth']
 ]);
 export const personalityIntent=x=>lookup.has(x)?'personality_'+lookup.get(x):null;
-export function personalityResponse(n,kind){
+// Alternative lines carry the same authored facts. A previous public reply
+// can vary the wording, never the NPC's beliefs, goals or emotional outcomes.
+const alternatives={
+ artisan:{self:'Ремесло — моё дело. Люблю работать руками.',values:'Хорошая работа и умение держать слово — вот что я ценю.',habit:'День обычно начинаю с работы. Если устал, делаю перерыв.',aim:['Хочу наладить ровный рабочий распорядок.','Хочу отточить своё ремесло регулярной практикой.','Хочу сохранить мастерство и работать вместе с другими.']},
+ scholar:{self:'Мне привычнее сначала понять, с чем имею дело, и лишь потом действовать.',values:'Мне важны знания и взвешенные выводы.',habit:'Когда есть возможность, занимаюсь техниками и опытами.',aim:['Хочу сделать исследования регулярным занятием.','Хочу закрепить свои знания удачными опытами.','Хочу сохранить знания и продолжать развиваться.']},
+ merchant:{self:'Моё дело — торговля. Предпочитаю обдумывать решения.',values:'Честная торговля и договорённости, на которые можно положиться, для меня важны.',habit:'Занимаюсь торговыми делами, когда условия позволяют.',aim:['Хочу наладить устойчивое ведение дел.','Хочу укрепить надёжные связи в торговле.','Хочу, чтобы мои дела и дальше шли устойчиво.']},
+ general:{self:'Предпочитаю заниматься своими делами и не спешить с выводами.',values:'Ценю уважение и надёжность.',habit:'Стараюсь находить время и для дел, и для отдыха.',aim:['Хочу наладить свой быт.','Хочу привыкнуть к полезному распорядку.','Хочу сохранить то, чего уже достиг.']}
+};
+export function personalityResponse(n,kind,memory){
  const p=n.personality;if(!p||!kind.startsWith('personality_'))return null;
  const k=kind.slice(12),a=profiles[p.role],bias=personalityBias(n);
  let line;
@@ -64,6 +72,12 @@ export function personalityResponse(n,kind){
   if(bias.openness<0)parts.push('После прошлых разочарований я стал осторожнее в общении.');
   else if(bias.openness>=6)parts.push('Совместные дела показали мне, что людям можно доверять чаще.');
   line=parts.join(' ')||'Пока я не заметил больших перемен в себе.';
+ }
+ if(line&&memory&&k!=='growth'){
+  const b=alternatives[p.role];let alternate=k==='aim'?b.aim[stage(p)]:b[k];
+  if(k==='values'&&bias.openness<0)alternate+=' Но теперь я осторожнее отношусь к обещаниям.';
+  const last=npcContext(memory,n.id).filter(r=>r.visibility==='player'&&r.kind==='dialogue'&&r.id.endsWith('-reply')&&r.text.startsWith(n.name+': слушает обращение.\n')&&[line,alternate].some(t=>r.text.endsWith('\n— '+t))).sort((a,b)=>Number(b.id.split('-')[1])-Number(a.id.split('-')[1]))[0];
+  if(last?.text.endsWith('\n— '+line))line=alternate;
  }
  return line?{line:'— '+line}:null;
 }

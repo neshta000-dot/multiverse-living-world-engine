@@ -20,8 +20,9 @@ function joinDialogue(reply,cue){
   const tone=/Произносит реплику (разговорным тоном|сдержанным тоном|ровным тоном)\.$/u.exec(normalized);
   if(tone){
    const gesture=normalized.slice(0,tone.index).trim();
-   const manner={'разговорным тоном':'обычным тоном','сдержанным тоном':'сдержанно','ровным тоном':'ровно'}[tone[1]];
-   return [gesture?cleanName+' '+gesture.charAt(0).toLowerCase()+gesture.slice(1)+' Затем отвечает '+manner+':':cleanName+' отвечает '+manner+':',...lines].join('\n');
+   const manner={'разговорным тоном':'','сдержанным тоном':'сдержанно','ровным тоном':'ровно'}[tone[1]];
+   const lead=gesture?cleanName+' '+gesture.charAt(0).toLowerCase()+gesture.slice(1):cleanName;
+   return [gesture?lead+(manner?' Затем отвечает '+manner+':':''):lead+(manner?' отвечает '+manner:'')+':',...lines].join('\n');
   }
  }
  return [first+' '+normalized,...lines].join('\n');
@@ -57,10 +58,10 @@ function appendFacts(lines,facts,wording,select=(r,text)=>text){
  }
  flush();
 }
-function appendPrompt(lines,view){
+function appendPrompt(lines,view,dialogue=false){
  const d=view.decision;
  if(d)lines.push(d.text,...d.options.map(o=>'• '+o.text),'Какое решение принимаешь?');
- else lines.push('Что делаешь дальше?');
+ else lines.push(dialogue?'Что скажешь или сделаешь дальше?':'Что делаешь дальше?');
 }
 export function renderCleanScene(before,result,facts,wording){
  const lines=[result.view.location+' · '+result.view.time];
@@ -68,7 +69,7 @@ export function renderCleanScene(before,result,facts,wording){
  if(atmosphere.length)lines.push(atmosphere.join(' '));
  appendFacts(lines,facts,wording);
  if(!facts.length&&result.state.simulation.minute>before.simulation.minute)lines.push('Прошло '+(result.state.simulation.minute-before.simulation.minute)+' мин. игрового времени.');
- appendPrompt(lines,result.view);
+ appendPrompt(lines,result.view,facts.some(r=>r.kind==='dialogue'&&r.id.endsWith('-reply')&&r.text.includes('\n— ')));
  return lines.join('\n\n');
 }
 
@@ -130,6 +131,7 @@ export function renderContextScene(initialView,frames,{requested=frames.length,r
    if(r.kind==='world'&&r.id.endsWith('-nature')){
     if(lastNature===r.text)return null;
     lastNature=r.text;
+    if(changedWeather&&knownTerrain&&lastGeo?.terrain===g.terrain)return 'Погода изменилась: '+g.weather.name+'.';
    }
    if(r.kind==='perception'&&r.id.endsWith('-perception')){
     if(lastPerception===r.text)return null;
@@ -155,7 +157,7 @@ export function renderContextScene(initialView,frames,{requested=frames.length,r
   lastLocation=location;lastAtmosphere=atmosphere;lastGeo=g;
  }
  if(reason)lines.push('Обработано '+frames.length+' из '+requested+' действий. Остальные действия не выполнены. '+reason);
- appendPrompt(lines,end);
+ appendPrompt(lines,end,frames.at(-1).facts.some(r=>r.kind==='dialogue'&&r.id.endsWith('-reply')&&r.text.includes('\n— ')));
  const w=frames.at(-1).result.state.simulation;
  const bounded=v=>typeof v==='string'&&v.length<=2000?v:null;
  return {scene:lines.join('\n\n'),context:{version:1,turn:w.turn,minute:w.minute,location:w.location,nature:bounded(lastNature),perception:bounded(lastPerception),observed:lastObservationLocation===w.location}};

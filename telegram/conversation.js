@@ -48,7 +48,7 @@ export function conversationResponse(memory,w,npc,choice,preferred,words,seq,for
  const bond=bondResponse(memory,w,npc,intent.kind,choice,seq);
  if(bond)return bond;
  if(choice!=='respond')return null;
- const personal=personalityResponse(npc,intent.kind);if(personal)return personal;
+ const personal=personalityResponse(npc,intent.kind,memory);if(personal)return personal;
  const items=openCommitments(memory,npc),meeting=items.find(a=>a.kind==='meeting'),promise=items.find(a=>a.kind==='promise');
  const id='turn-'+seq+'-agreement',reply='turn-'+seq+'-reply';
  const result=(line,record=null,updated=items,outcome=null,emotionRefs=[])=>({line:'— '+line,record,items:updated,outcome,emotionRefs});

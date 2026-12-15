@@ -1354,7 +1354,8 @@ test('Clean story narration combines verified dialogue and environmental facts w
  const reply=sceneFacts(s,talk).find(r=>r.id.endsWith('-reply'));
  assert.ok(reply);assert.match(talk.scene,/— Здравствуй\. Чем могу помочь\?/);
  assert.equal((talk.scene.match(/— Здравствуй\. Чем могу помочь\?/g)||[]).length,1);
- assert.match(talk.scene,/отвечает обычным тоном/);
+ assert.doesNotMatch(talk.scene,/отвечает обычным тоном|Произносит реплику/);
+ assert.match(talk.scene,/Что скажешь или сделаешь дальше\?/);
  assert.doesNotMatch(talk.scene,/SECRET RAW|ИИ:|ИИ-черновик|Попыток генерации/);
  assert.equal(talk.state.simulation.turn,1);assert.equal(JSON.stringify(s),before);
  const r=await sandboxAITurn(talk.state,{kind:'observe'},ai,{clean:true});
@@ -2134,5 +2135,57 @@ test('Telegram personality dialogues and goals persist in D1; AI sees no private
   assert.deepEqual(snap().state,before.state);
   assert.doesNotMatch(JSON.stringify(calls),/REAL PROFILE|kind":"personality"|experiences|known_record_ids|подтверждённая профессиональная практика/);
   assert.deepEqual(real(),original);
+ }finally{DB.sql.close()}
+});
+
+
+test('Polished continuous scenes report weather transitions without repeating unchanged terrain',async()=>{
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const {renderContextScene}=await import('./story-render.js');
+ const {storyPhraseOptions}=await import('./sandbox-ai.js');
+ let s={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ let context=null;
+ const act=input=>{
+  const result=simulateTurn(s,input),facts=sceneFacts(s,result);
+  const rendered=renderContextScene(simulateTurn(s,{kind:'menu'}).view,[{before:s,result,facts,wording:facts.map(r=>storyPhraseOptions(r)[0]),input}],{context,sequence:false});
+  s=result.state;context=rendered.context;return rendered.scene;
+ };
+ act({kind:'observe'});act({kind:'wait',minutes:358});
+ const change=act({kind:'observe'});
+ assert.match(change,/Погода изменилась: Дождь/);
+ assert.doesNotMatch(change,/На равнине|Местность:/);
+ assert.match(change,/Слышен шум дождя/);
+ const next=act({kind:'observe'});assert.doesNotMatch(next,/Погода изменилась|Слышен шум дождя/);
+});
+
+test('Polished Telegram help and saved scene are read-only; NPC repeats use own public dialogue memory',async()=>{
+ const DB=d1(),log=[];let seq=3500;
+ const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>{const id=++seq;return run({update_id:id,callback_query:{id:'p'+id,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const row=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1').get(),snap=()=>JSON.parse(row().current);
+ const profile=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['SYNTHETIC PROFILE SENTINEL',...Array(7).fill(null)],memory:newMemory()})));
+  const original=profile();
+  await msg('/sandbox');await click(button('sandbox_start:'));await msg('/sandbox');
+  await click(button('sandbox_text_enter:'));assert.ok(last().text.length<700);
+  const say=(words,n=0)=>msg('Говорю '+snap().state.simulation.npcs[n].name+': '+words);
+  await say('Расскажи о себе');assert.match(last().text,/Я мастер/);assert.doesNotMatch(last().text,/обычным тоном|Произносит реплику/);
+  await say('Расскажи о себе',1);assert.match(last().text,/сначала разобраться/);
+  await say('Расскажи о себе');assert.match(last().text,/Ремесло — моё дело/);
+  await say('Расскажи о себе');assert.match(last().text,/Я мастер/);
+  const before=row();
+  await msg('/sandbox');assert.doesNotMatch(last().text,/Последняя сохранённая сцена:|РЕЖИМЫ И БЕЗОПАСНОСТЬ/);
+  const help=button('sandbox_help'),scene=button('sandbox_scene');
+  await click(help);assert.match(last().text,/О личности NPC/);assert.match(last().text,/Workers AI/);
+  assert.deepEqual(row(),before);
+  await click(scene);assert.match(last().text,/Последняя сохранённая сцена:/);assert.ok(last().text.includes(snap().response));assert.deepEqual(row(),before);
+  await say('Что для тебя важно?');assert.match(last().text,/качество работы и верность слову/);assert.equal(snap().state.simulation.turn,5);
+  assert.deepEqual(profile(),original);
  }finally{DB.sql.close()}
 });
