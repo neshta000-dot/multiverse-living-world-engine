@@ -68,7 +68,7 @@ export function phraseOptions(r){
  }
  return [...new Set(variants)];
 }
-function storyPhraseOptions(r){
+export function storyPhraseOptions(r){
  if(r.id.endsWith('-observation')&&r.text==='Осмотр местности завершён.')return ['Ты заканчиваешь осмотр окрестностей.','Ты завершаешь осмотр местности.'];
  const options=phraseOptions(r);
  // In the clean interface favor natural alternatives; unknown shapes retain

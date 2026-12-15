@@ -2,11 +2,13 @@
 // A single conditional SQL UPDATE atomically moves current -> previous and
 // commits the next state + delivery receipt. Sandbox writes only read the player table for authorization.
 import {simulateTurn,gameTime} from './simulation.js';
-import {renderScene} from './narrative.js';
-import {sandboxAITurn} from './sandbox-ai.js';
+import {renderScene,sceneFacts} from './narrative.js';
+import {renderCleanScene} from './story-render.js';
+import {sandboxAITurn,storyPhraseOptions} from './sandbox-ai.js';
 import {records,markCheckpoint} from './memory.js';
 const MAX=700000;
 export const SANDBOX_TABLE='mlw_sandbox_v1';
+export const MODE_TABLE='mlw_sandbox_text_v1';
 const createTable=TABLE=>'CREATE TABLE IF NOT EXISTS '+TABLE+' (test_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, last_request INTEGER NOT NULL, current TEXT NOT NULL, checksum TEXT NOT NULL, previous TEXT, previous_checksum TEXT, touched INTEGER NOT NULL)';
 const ensure=(v,m='Invalid synthetic snapshot')=>{if(!v)throw Error(m)};
 const idOk=id=>typeof id==='string'&&/^test-[a-f0-9-]{36}$/.test(id);
@@ -43,7 +45,16 @@ export function serverSave(db,{owner=null}={}){
  const row=async id=>{ensure(idOk(id));return db.prepare('SELECT * FROM '+TABLE+' WHERE test_id=?').bind(id).first()};
  const current=async(id,r)=>{ensure(r,'Snapshot missing');const x=await unpack(id,r.current,r.checksum);ensure(x.revision===r.revision&&x.request===r.last_request,'Snapshot metadata mismatch');return x};
  return {
-  async init(){await db.prepare(createTable(TABLE)).run();},
+  async init(){await db.prepare(createTable(TABLE)).run();if(owner)await db.prepare('CREATE TABLE IF NOT EXISTS '+MODE_TABLE+' (test_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, request INTEGER NOT NULL)').run();},
+  async textMode(id){ensure(owner&&idOk(id));return db.prepare('SELECT enabled,request FROM '+MODE_TABLE+' WHERE test_id=?').bind(id).first()},
+  async setTextMode(id,enabled,request,revision){
+   ensure(owner&&idOk(id)&&int(request));
+   // Navigation and mode changes do not write a world snapshot or a backup.
+   // An older delivery cannot reopen a mode after a newer exit.
+   const condition=enabled?" AND revision=? AND current<>'' AND last_request<? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND json_extract(state,'$.session')=? AND json_extract(state,'$.screen')='menu')":"";
+   const q=await db.prepare('INSERT INTO '+MODE_TABLE+' (test_id,enabled,request) SELECT test_id,?,? FROM '+TABLE+' WHERE test_id=?'+condition+guard+' ON CONFLICT(test_id) DO UPDATE SET enabled=excluded.enabled,request=excluded.request WHERE request<excluded.request').bind(enabled?1:0,request,id,...(enabled?[revision,request,...auth]:[]),...auth).run();
+   return q.meta.changes===1;
+  },
   async inspect(id){
    const r=await row(id);if(!r)return null;
    const deleted=owner&&r.current===''&&r.checksum==='';
@@ -65,7 +76,7 @@ export function serverSave(db,{owner=null}={}){
    return r.meta.changes===1;
   },
   async read(id){return current(id,await row(id))},
-  async commit(id,revision,request,input,{useAI=false,ai=null,literary=false,clean=false}={}){
+  async commit(id,revision,request,input,{useAI=false,ai=null,literary=false,clean=false,modeRequest=null}={}){
    ensure(int(revision)&&int(request));
    const r=await row(id),old=await current(id,r);
    if(request===r.last_request)return {status:'duplicate',revision:r.revision,response:old.response};
@@ -74,10 +85,12 @@ export function serverSave(db,{owner=null}={}){
    if(!result.changed)return {status:'unchanged',revision:r.revision};
    // Mark a checkpoint only in the exact payload whose atomic write contains the full state.
    if(result.checkpointDue.length)result.state.memory=markCheckpoint(result.state.memory,result.checkpointDue);
-   const scene=owner?(result.scene??renderScene(old.state,result)):'';
+   const facts=owner&&clean&&!useAI?sceneFacts(old.state,result):null;
+   const scene=owner?(result.scene??(facts?renderCleanScene(old.state,result,facts,facts.map(r=>storyPhraseOptions(r)[0])):renderScene(old.state,result))):'';
    const response=owner?(scene.length<=3600?scene:Array.from(scene).slice(0,1700).join('')+'…\n\nОткрой /sandbox для текущего состояния и решения.'):'Ход '+result.state.simulation.turn+' · '+result.view.time;
    const p=await pack(id,r.revision+1,request,result.state,response);
-   const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,previous=current,previous_checksum=checksum,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=?'+guard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,...auth).run();
+   const modeGuard=modeRequest===null?'':' AND EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND enabled=1 AND request=?)';
+   const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,previous=current,previous_checksum=checksum,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=?'+guard+modeGuard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,...auth,...(modeRequest===null?[]:[id,modeRequest])).run();
    return changed.meta.changes===1?{status:'committed',revision:r.revision+1,response}:{status:'conflict'};
   },
   async recover(id,{revision,request,confirmed}){
@@ -88,12 +101,13 @@ export function serverSave(db,{owner=null}={}){
    ensure(previous.revision<r.revision&&previous.request<r.last_request,'Invalid backup metadata');
    // Restore as a NEW revision; never reset the delivery high-water mark.
    const p=await pack(id,r.revision+1,request,previous.state,'Восстановлен предыдущий проверенный снимок.');
-   const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=? AND previous_checksum=?'+guard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,r.previous_checksum,...auth).run();
+   const modeFence=owner?' AND NOT EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND request>?)':'';
+   const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=? AND previous_checksum=?'+guard+modeFence).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,r.previous_checksum,...auth,...(owner?[id,request]:[])).run();
    return changed.meta.changes===1?{status:'restored',revision:r.revision+1}:{status:'conflict'};
   },
   async erase(id,revision,request){
    ensure(owner&&idOk(id)&&int(revision)&&int(request));
-   const q=await db.prepare('UPDATE '+TABLE+" SET revision=revision+1,last_request=?,current='',checksum='',previous=NULL,previous_checksum=NULL,touched=? WHERE test_id=? AND revision=? AND last_request<?"+guard).bind(request,Date.now(),id,revision,request,...auth).run();
+   const q=await db.prepare('UPDATE '+TABLE+" SET revision=revision+1,last_request=?,current='',checksum='',previous=NULL,previous_checksum=NULL,touched=? WHERE test_id=? AND revision=? AND last_request<?"+guard+' AND NOT EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND request>?)').bind(request,Date.now(),id,revision,request,...auth,id,request).run();
    return q.meta.changes===1;
   },
   async remove(id){ensure(!owner);ensure(idOk(id));await db.prepare('DELETE FROM '+TABLE+' WHERE test_id=?').bind(id).run();return !await row(id)},

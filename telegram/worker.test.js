@@ -1370,3 +1370,80 @@ test('Clean story narration combines verified dialogue and environmental facts w
  assert.ok(scene.endsWith('Какое решение принимаешь?'));
  await assert.rejects(()=>sandboxAITurn({...s,story_id:'outside-sandbox'},{kind:'observe'},ai,{clean:true}),/Synthetic state required/);
 });
+
+test('Natural text intent preserves speech, recognizes bounded alternative wording and never executes a compound intention',async()=>{
+ const {parseTextIntent}=await import('./intent.js');
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const s=diagnosticFixture();s.simulation.npcs[0].name='Мира';s.simulation.npcs[0].aliases=['мире'];
+ const snapshot=JSON.stringify(s);
+ assert.deepEqual(parseTextIntent(s,'Осматриваю окрестности.'),{kind:'observe'});
+ assert.deepEqual(parseTextIntent(s,'Подожду пять минут'),{kind:'wait',minutes:5});
+ assert.deepEqual(parseTextIntent(s,'Жду час'),{kind:'wait',minutes:60});
+ assert.deepEqual(parseTextIntent(s,'Где я?'),{kind:'query',query:'location'});
+ assert.deepEqual(parseTextIntent(s,'Говорю Мире: Привет, как дела?'),{kind:'talk',npc:'n1',words:'Привет, как дела?'});
+ assert.deepEqual(parseTextIntent(s,'Спрашиваю Мире: «Можно потом идти и ждать?»'),{kind:'talk',npc:'n1',words:'Можно потом идти и ждать?'});
+ for(const raw of ['Осматриваюсь, затем жду пять минут','Осматриваюсь и жду 5 минут','Не осматриваюсь','Если будет время, жду 5 минут','Хочу телепортироваться','Говорю неизвестному: Привет','Жду двадцать часов и осматриваюсь','/new','[ООС: тест]','Говорю Мире: «Привет']){
+  assert.equal(parseTextIntent(s,raw).kind,'clarify',raw);
+ }
+ assert.equal(JSON.stringify(s),snapshot);
+ const pending=simulateTurn(s,{kind:'wait',minutes:30}).state;
+ assert.equal(pending.simulation.pending,'e3');
+ assert.deepEqual(parseTextIntent(pending,'Выбираю 2'),{kind:'choose',option:'b'});
+ assert.deepEqual(parseTextIntent(pending,'Выбираю Вариант A'),{kind:'choose',option:'a'});
+ assert.equal(parseTextIntent(pending,'Осматриваю окрестности').kind,'clarify');
+ assert.equal(parseTextIntent(pending,'Инвентарь').kind,'query');
+});
+
+test('Ordinary-text Telegram sandbox: explicit activation, queries, durable natural acts, exit, stale updates and profile isolation',async()=>{
+ const DB=d1(),log=[];let seq=500,aiCalls=0;
+ const env={DB,AI:{run:async()=>{aiCalls++;throw Error('must not send data')}}};
+ const run=u=>onGameUpdate(env,u,async(_e,method,body)=>{if(method==='sendMessage')log.push(body)});
+ const update=text=>({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const msg=text=>run(update(text));
+ const click=(data,request=++seq)=>run({update_id:request,callback_query:{id:'q'+request,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const last=()=>log.at(-1);
+ const button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const snap=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1').get();
+ const mode=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_text_v1').get();
+ const real=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,section:0,memory:newMemory()})));
+  const before=real();
+  await msg('/sandbox');await click(button('sandbox_start:'));
+  await msg('Осматриваюсь');assert.match(last().text,/История не запущена/);
+  assert.equal(JSON.parse(snap().current).state.simulation.turn,0);
+  await msg('/sandbox');const enable=button('sandbox_text_enter:');
+  const initial=snap();await click(enable);const started=seq;
+  assert.equal(mode().enabled,1);assert.deepEqual(snap(),initial);
+  await msg('Где я?');assert.match(last().text,/Игровое время не изменилось/);assert.deepEqual(snap(),initial);
+  await msg('Осматриваюсь и жду пять минут');assert.match(last().text,/несколько действий/);assert.deepEqual(snap(),initial);
+  const first=update('Осматриваю окрестности.');await run(first);
+  assert.match(last().text,/Тестовый ход сохранён/);
+  const observed=snap();assert.equal(JSON.parse(observed.current).state.simulation.turn,1);
+  await run(first);assert.deepEqual(snap(),observed);
+  await msg('Подожду пять минут');const current=snap();assert.equal(JSON.parse(current.current).state.simulation.minute,6);
+  await msg('Сколько у меня денег?');assert.match(last().text,/Средства:/);assert.deepEqual(snap(),current);
+  await msg('Куда могу пойти?');assert.match(last().text,/Известные маршруты/);assert.deepEqual(snap(),current);
+  await msg('Что продают?');assert.match(last().text,/Местные предложения/);assert.deepEqual(snap(),current);
+  const oldMode=mode().request;
+  await msg('/menu');assert.equal(mode().enabled,0);assert.deepEqual(snap(),current);
+  const {serverSave}=await import('./server-save.js');
+  const store=serverSave(DB,{owner:{id:'42',session:JSON.parse(real().state).session}});
+  const raced=await store.commit(current.test_id,current.revision,++seq,{kind:'observe'},{clean:true,modeRequest:oldMode});
+  assert.equal(raced.status,'conflict');assert.deepEqual(snap(),current);
+  await click(enable,started);assert.equal(mode().enabled,0); // replay cannot reopen
+  await msg('Осматриваюсь');assert.deepEqual(snap(),current);
+  await msg('/sandbox');await click(button('sandbox_text_enter:'));assert.equal(mode().enabled,1);
+  await msg('/new');assert.equal(mode().enabled,0);
+  await msg('Тестовый персонаж | 22');assert.equal(JSON.parse(real().state).profile[0],'Тестовый персонаж | 22');
+  assert.deepEqual(snap(),current);assert.equal(aiCalls,0);
+  // Profile changed only by the explicitly requested profile action.
+  assert.equal(JSON.parse(before.state).memory.significant_turns,0);assert.equal(JSON.parse(real().state).memory.significant_turns,0);
+  await msg('/menu');await msg('/sandbox');await click(button('sandbox_text_enter:'));
+  await msg('/sandbox');await click(button('sandbox_erase_offer:'));await click(button('sandbox_erase:'));
+  assert.equal(mode().enabled,0);assert.equal(snap().current,'');
+  await msg('/delete_data');await click(button('delete_confirm'));await click(button('delete_execute'));
+  assert.equal(mode(),undefined);assert.equal(snap(),undefined);
+ }finally{DB.sql.close()}
+});
