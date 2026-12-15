@@ -1,0 +1,53 @@
+import {serverSave} from './server-save.js';
+import {generateWorld,compileWorld} from './worlds.js';
+import {newMemory,records} from './memory.js';
+const fixture=()=>({storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))});
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const rejected=async f=>{try{await f();return false}catch{return true}};
+export async function serverSaveDiagnostics(db){
+ const id='test-'+crypto.randomUUID(),other='test-'+crypto.randomUUID(),store=serverSave(db);
+ const s=fixture(),initial=JSON.stringify(s);let result,cleanup=false;
+ await store.init();await store.cleanup();
+ try{
+  const created=await store.create(id,s),separate=await store.create(other,s);
+  const first=await store.commit(id,0,10,{kind:'wait',minutes:1});
+  const accepted=await serverSave(db).read(id); // new repository instance, actual SQL read
+  const duplicate=await store.commit(id,0,10,{kind:'wait',minutes:50});
+  const older=await store.commit(id,1,9,{kind:'wait',minutes:50});
+  const stale=await store.commit(id,0,11,{kind:'wait',minutes:50});
+  const beforeRace=await store.read(id);
+  const race=await Promise.all([store.commit(id,1,11,{kind:'wait',minutes:2}),store.commit(id,1,12,{kind:'wait',minutes:3})]);
+  const winner=await serverSave(db).read(id);
+  const invalid=await rejected(()=>store.commit(id,2,13,{kind:'move',destination:'unavailable'}));
+  const afterInvalid=await store.read(id);
+  const paused=await store.commit(id,2,14,{kind:'pause'});
+  // Test corruption on exact disposable ID; never performed on a real save.
+  await db.prepare('UPDATE mlw_save_diagnostics_v1 SET current=? WHERE test_id=?').bind('CORRUPTED',id).run();
+  const corrupt=await rejected(()=>store.read(id)),refused=await rejected(()=>store.recover(id,{revision:2,request:15,confirmed:false}));
+  const recovered=await store.recover(id,{revision:2,request:15,confirmed:true}),loaded=await serverSave(db).read(id);
+  const retry=await store.commit(id,3,12,{kind:'wait',minutes:50});
+  const continued=await store.commit(id,3,16,{kind:'wait',minutes:5}),last=await serverSave(db).read(id);
+  // Tamper the backup itself; recovery must fail rather than overwrite current.
+  await db.prepare('UPDATE mlw_save_diagnostics_v1 SET previous=? WHERE test_id=?').bind('CORRUPTED BACKUP',id).run();
+  const corruptBackup=await rejected(()=>store.recover(id,{revision:4,request:17,confirmed:true}));
+  const unchanged=await store.read(id),isolated=await store.read(other);
+  result={checks:{
+   create:created&&separate&&accepted.revision===1,
+   autosave:first.status==='committed'&&accepted.state.simulation.minute===1,
+   read:same(accepted,beforeRace),
+   duplicate:duplicate.status==='duplicate'&&duplicate.response===first.response,
+   stale:stale.status==='stale'&&older.status==='stale',
+   atomic:race.filter(x=>x.status==='committed').length===1&&winner.revision===2&&winner.state.simulation.turn===2,
+   rollback:invalid&&same(winner,afterInvalid),
+   pause:paused.status==='unchanged'&&paused.revision===2,
+   checkpoint:winner.state.memory.checkpoints.length>0&&winner.state.memory.checkpoints.every(x=>x.complete),
+   corrupt,consent:refused,
+   recover:recovered.status==='restored'&&loaded.revision===3&&same(loaded.state,accepted.state),
+   replay:retry.status==='stale'&&continued.status==='committed'&&last.state.simulation.minute===6&&last.revision===4,
+   backup:corruptBackup&&same(unchanged,last),
+   memory:records(last.state.memory).some(x=>x.id==='event-story-workshop-open')&&last.state.memory.significant_turns===last.state.simulation.turn,
+   isolation:isolated.revision===0&&same(isolated.state,s)&&JSON.stringify(s)===initial
+  }};
+ }finally{const a=await store.remove(id);const b=await store.remove(other);cleanup=a&&b}
+ return {...result,checks:{...result.checks,cleanup}};
+}

@@ -957,3 +957,50 @@ test('Telegram integrated diagnosis never writes player state, calls AI, or leak
   assert.deepEqual(row(),before);
  }finally{DB.sql.close()}
 });
+
+test('Server save adapter uses atomic SQL, integrity checks and isolated disposable D1-compatible rows',async()=>{
+ const {serverSaveDiagnostics}=await import('./server-save-diagnostics.js');
+ const DB=d1();try{
+  const result=await serverSaveDiagnostics(DB);
+  assert.equal(Object.keys(result.checks).length,17);
+  assert.deepEqual(Object.entries(result.checks).filter(([,v])=>!v),[]);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM mlw_save_diagnostics_v1').get().n,0);
+ }finally{DB.sql.close()}
+});
+test('Server save survives pre-commit failure and lost acknowledgement without applying a turn twice',async()=>{
+ const {serverSave}=await import('./server-save.js');
+ const {generateWorld,compileWorld}=await import('./worlds.js');
+ const DB=d1(),id='test-'+crypto.randomUUID(),base=serverSave(DB);
+ const state={storyStatus:'active',story_id:'synthetic-server-save',consentAt:'synthetic',confirmed:true,memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'modern',era:'late',timeline:'canonical'}))};
+ const failDB=after=>({prepare(q){const stmt=DB.prepare(q);return {bind(...a){stmt.bind(...a);return this},first:()=>stmt.first(),async run(){if(q.startsWith('UPDATE mlw_save_diagnostics_v1')){if(after)await stmt.run();throw Error('synthetic outage')}return stmt.run()}}}});
+ try{
+  await base.init();await base.create(id,state);
+  await assert.rejects(()=>serverSave(failDB(false)).commit(id,0,10,{kind:'wait',minutes:1}),/synthetic outage/);
+  assert.equal((await base.read(id)).revision,0);
+  await assert.rejects(()=>serverSave(failDB(true)).commit(id,0,10,{kind:'wait',minutes:1}),/synthetic outage/);
+  const recovered=await serverSave(DB).read(id);assert.equal(recovered.revision,1);assert.equal(recovered.state.simulation.minute,1);
+  const retry=await base.commit(id,0,10,{kind:'wait',minutes:1});assert.equal(retry.status,'duplicate');assert.equal(retry.response,recovered.response);
+  assert.deepEqual(await base.read(id),recovered);
+  assert.equal(await base.remove(id),true);
+ }finally{DB.sql.close()}
+});
+test('Telegram server save diagnostic uses separate tables and cleans up without changing player row',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  const before=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_saves'));
+  assert.equal((last().text.match(/✅/g)||[]).length,17);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER/);assert.match(last().text,/История не запущена/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),before);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM mlw_save_diagnostics_v1').get().n,0);assert.equal(calls,0);
+ }finally{DB.sql.close()}
+});
