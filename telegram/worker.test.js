@@ -1270,3 +1270,58 @@ test('New literary prose rejects fabricated direct speech even if reviewer would
  }},s,r,{name:'Тест'});
  assert.equal(reviews,0);assert.equal(p.reason,'quality');assert.equal(p.attempts,2);
 });
+
+test('Synthetic sensory projection respects weather, daylight, local ecology and actual developed attributes',async()=>{
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {syncDevelopment}=await import('./progression.js');
+ const {perceiveLocal,nonverbalCue}=await import('./perception.js');
+ const w=compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}));
+ const night=perceiveLocal(w).join(' ');
+ assert.match(night,/В темноте/);assert.doesNotMatch(night,/постройки|Долинные птицы|Луговые растения/);
+ w.location='grove';w.minute=800; // storm in lowlands
+ assert.match(perceiveLocal(w).join(' '),/Видимость ограничена.*шум бури/);
+ w.minute=400; // rain and daylight
+ const rain=perceiveLocal(w).join(' ');
+ assert.match(rain,/шум дождя.*запах влажной земли.*Луговые растения/);
+ assert.doesNotMatch(rain,/Долинные птицы/);
+ w.geography.species.push({id:'secret',name:'СКРЫТАЯ ФАУНА',location:'grove',kind:'fauna',observable:false,population:5,capacity:5,growth:0,stress:[]});
+ w.progression.practice.reaction=120;syncDevelopment(w);
+ assert.equal(w.combat.player.reaction,34);
+ assert.match(perceiveLocal(w).join(' '),/Долинные птицы/);
+ assert.doesNotMatch(perceiveLocal(w).join(' '),/СКРЫТАЯ ФАУНА/);
+ w.combat.player.stamina=10;assert.doesNotMatch(perceiveLocal(w).join(' '),/Долинные птицы/);
+ w.combat.player.stamina=100;
+ w.location='port';assert.match(perceiveLocal(w).join(' '),/плеск воды/);assert.doesNotMatch(perceiveLocal(w).join(' '),/Луговые растения|Долинные птицы/);
+ const npc=w.npcs[0];w.location='town';w.minute=400;
+ assert.match(nonverbalCue(w,npc,'respond',true),/кивает.*реплику разговорным тоном/);
+ assert.match(nonverbalCue(w,{...npc,temperament:'reserved'},'respond',true),/поворачивается.*сдержанным тоном/);
+ assert.doesNotMatch(nonverbalCue(w,npc,'observe',false),/реплику/);
+ w.minute=0;assert.doesNotMatch(nonverbalCue(w,npc,'respond',true),/кивает|поворачивается/);
+ assert.equal(nonverbalCue(w,npc,'observe',false),null);
+ assert.equal(nonverbalCue(w,{...npc,location:'port'},'respond',true),null);
+ assert.equal(nonverbalCue(w,{...npc,transit:{}},'respond',true),null);
+});
+
+test('Canonical synthetic perception is linked to confirmed turns, private-free, and absent on interruption',async()=>{
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const {sandboxAITurn}=await import('./sandbox-ai.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const fixture=()=>({storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))});
+ const s=fixture(),before=JSON.stringify(s);
+ const observe=await sandboxAITurn(s,{kind:'observe'},{run:async()=>{throw Error('quota exceeded')}},{literary:true});
+ const cue=records(observe.state.memory).find(r=>r.id==='turn-1-perception');
+ assert.ok(cue);assert.equal(cue.visibility,'player');assert.deepEqual(cue.refs,['turn-1-observation']);assert.match(observe.scene,/В темноте/);
+ assert.equal(observe.state.simulation.minute,1);assert.equal(observe.state.memory.significant_turns,1);assert.equal(JSON.stringify(s),before);
+ const talk=simulateTurn(observe.state,{kind:'talk',npc:'n1',words:'Привет SECRET RAW'},{npcChoice:'respond',npcVariant:2});
+ const nv=records(talk.state.memory).find(r=>r.id==='turn-2-nonverbal');
+ assert.ok(nv);assert.deepEqual(nv.refs,['turn-2-reply']);assert.match(nv.text,/реплику разговорным тоном/);
+ assert.ok(talk.state.memory.npc_memory.n1.known_record_ids.includes(nv.id));
+ assert.doesNotMatch(JSON.stringify(sceneFacts(observe.state,talk)),/SECRET RAW/);
+ const blocked=fixture();blocked.simulation.events.push({id:'stop',due:1,text:'Нужно решить',visibility:'player',kind:'decision',done:false,witnesses:[],options:[{id:'yes',text:'Да'},{id:'no',text:'Нет'}]});
+ const stopped=simulateTurn(blocked,{kind:'observe'});
+ assert.equal(stopped.state.simulation.pending,'stop');assert.ok(!records(stopped.state.memory).some(r=>r.kind==='perception'));
+ const noChange=simulateTurn(talk.state,{kind:'menu'});assert.deepEqual(noChange.state,talk.state);
+ const real=simulateTurn({...s,story_id:'not-sandbox'},{kind:'observe'});
+ assert.ok(!records(real.state.memory).some(r=>r.kind==='perception'));
+});

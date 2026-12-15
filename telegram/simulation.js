@@ -10,6 +10,7 @@ import {validateSocial,advanceSocial} from './social.js';
 import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
+import {canPerceive,perceiveLocal,nonverbalCue} from './perception.js';
 import {requestAIJson} from './ai-json.js';
 // Internal turn coordinator. No production route creates active stories or invokes it on player data.
 import {newMemory,memoryFor,records,recordTurn,setNpcKnowledge,npcContext,publicMemory} from './memory.js';
@@ -229,6 +230,12 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  if(!interrupted&&input.kind==='observe'&&w.geography){
   const geo=geographyPublic(w);emit(makeRecord('turn-'+seq+'-nature','Погода: '+geo.weather.name+'. Местность: '+geo.terrain+'.','player','world'));
  }
+ // Sensory observations are canonical records only from completed local
+ // observations or arrivals. No additional clock ticks, player action or AI.
+ if(canPerceive(next)&&!interrupted&&(input.kind==='observe'||evidence?.kind==='visit')){
+  const cues=perceiveLocal(w);
+  if(cues.length)emit(makeRecord('turn-'+seq+'-perception',cues.join(' '),'player','perception',evidence?[evidence.ref]:[]));
+ }
  if(!interrupted&&talk&&(talk.transit||talk.location!==w.location)){
   emit(makeRecord('turn-'+seq+'-unavailable','Собеседник больше недоступен. Обращение не состоялось.','player','dialogue'));
   talk=null;
@@ -242,6 +249,10 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   const named=typeof talk.name==='string'&&talk.name.trim()&&talk.name.length<=80;
   const observed=named?talk.name+': '+({respond:'слушает обращение.',withdraw:'прекращает общение.',observe:'наблюдает.',pursue_goal:'продолжает свои дела.'})[choice]:messages[choice];
   emit(makeRecord('turn-'+seq+'-reply',observed+(line?'\n'+line:''),'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
+  if(canPerceive(next)){
+   const cue=nonverbalCue(w,talk,choice,!!line);
+   if(cue)emit(makeRecord('turn-'+seq+'-nonverbal',cue,'player','perception',['turn-'+seq+'-reply']),[talk.id]);
+  }
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw'&&!talk.psychology)talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
   talkExperience(talk,choice);
