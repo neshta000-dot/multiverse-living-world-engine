@@ -51,3 +51,27 @@ export function parseTextIntent(state,raw){
  }
  return rewritten!==t?parseFreeAction(state,rewritten):exact;
 }
+
+// Explicit chronological connectors only. A bare "и" stays ambiguous.
+// Quoted speech is opaque; unquoted speech cannot be part of a sequence.
+export function parseTextSequence(raw){
+ if(typeof raw!=='string'||raw.length>700||/[\r\n\x00-\x1f]/u.test(raw))return null;
+ const parts=[];let from=0;
+ const tokens=/«[^»]*»|"[^"]*"|;\s*|(?:,\s*|\s+)(?:а\s+затем|и\s+затем|и\s+потом|затем|потом|после чего)\s+/giu;
+ for(const m of raw.matchAll(tokens)){
+  if(m[0].startsWith('«')||m[0].startsWith('"'))continue;
+  parts.push(raw.slice(from,m.index).trim());from=m.index+m[0].length;
+ }
+ if(!parts.length)return null;
+ parts.push(raw.slice(from).trim());
+ parts[0]=parts[0].replace(/^сначала\s+/iu,'');
+ if(parts.length>3||parts.some(p=>!p||/[«»"]/u.test(p.replace(/«[^»]*»|"[^"]*"/gu,''))))return bad('Укажи от двух до трёх отдельных действий, без незаконченных реплик.');
+ if(parts.some(p=>p.includes(':')&&!/^(?:говорю|обращаюсь к|спрашиваю|отвечаю)\s+[^:]+:\s*(?:«[^»]+»|"[^"]+")\s*[.!?]?$/iu.test(p)))return bad('В цепочке заключи реплику NPC в кавычки.');
+ return {kind:'sequence',steps:parts};
+}
+export function sequenceStep(state,raw){
+ if(state.simulation.pending||state.simulation.combat?.status==='active')return bad('Сначала требуется отдельное решение игрока.');
+ const input=parseTextIntent(state,raw);
+ if(!['observe','wait','explore','move','talk'].includes(input.kind))return bad('В цепочке доступны осмотр, ожидание, исследование, путь и разговор. Остальные действия выполняй отдельно.');
+ return input;
+}

@@ -5,7 +5,7 @@ import {generateWorld,compileWorld} from './worlds.js';
 import {newMemory} from './memory.js';
 import {simulateTurn} from './simulation.js';
 import {parseFreeAction} from './dynamic.js';
-import {parseTextIntent} from './intent.js';
+import {parseTextIntent,parseTextSequence,sequenceStep} from './intent.js';
 const back=[['0. Главное меню','menu']];
 const nav=[['Состояние полигона','sandbox_view'],...back];
 const banner='🧪 ИГРОВОЙ ПОЛИГОН · Искусственный персонаж\n\n';
@@ -19,7 +19,7 @@ export async function sandboxTextMode(db,id,session,request,close=false){
  await store.init();
  if(close){if(Number.isSafeInteger(request)&&request>=0)await store.setTextMode(sid,false,request);return false}
  const mode=await store.textMode(sid);
- return mode?.enabled===1;
+ return [1,2].includes(mode?.enabled);
 }
 const fixture=()=>({storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))});
 export async function deleteSandboxAndPlayer(db,id,session,rev){
@@ -49,21 +49,28 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
   return text('Нет активного полигона. Открой /sandbox и подтверди создание.');
  }
  const mode=await store.textMode(sid);
- const modeButton=mode?.enabled===1?['Выйти из свободного ввода','sandbox_text_exit']:['Свободное управление текстом','sandbox_text_enter:'+meta.revision];
- const buttons=[modeButton,...(meta.backup?[['Восстановить предыдущий ход','sandbox_restore_offer:'+meta.revision]]:[]),['Удалить тестовый прогресс','sandbox_erase_offer:'+meta.revision],...nav];
+ const modeButtons=[1,2].includes(mode?.enabled)?[['Выйти из свободного ввода','sandbox_text_exit']]:[['Свободное управление текстом','sandbox_text_enter:'+meta.revision],['Свободное управление с ИИ','sandbox_ai_offer:'+meta.revision]];
+ const buttons=[...modeButtons,...(meta.backup?[['Восстановить предыдущий ход','sandbox_restore_offer:'+meta.revision]]:[]),['Удалить тестовый прогресс','sandbox_erase_offer:'+meta.revision],...nav];
  if(action==='sandbox_text_exit'){
   if(Number.isSafeInteger(request)&&request>=0)await store.setTextMode(sid,false,request);
   return text('Свободный ввод выключен. Учебный мир сохранён.',nav);
  }
+ const aiMode=/^sandbox_ai_(offer|enter):(\d+)$/.exec(action);
+ if(aiMode){
+  if(!meta.readable||Number(aiMode[2])!==meta.revision||!Number.isSafeInteger(request)||request<=meta.request)return text('Предложение устарело. Открой /sandbox.',nav);
+  if(aiMode[1]==='offer')return text('Включить ИИ-повествование для обычного текста в искусственном мире? Workers AI будет получать только открытые факты движка, разрешённые формулировки, категории обращений к NPC и допустимый контекст прошлых диалогов. Исходные слова, анкета и скрытая память не передаются. Режим действует до выхода или перехода в меню; при сбое используется резервное повествование.',[['Подтвердить свободный ввод с ИИ','sandbox_ai_enter:'+meta.revision],...nav]);
+  if(!await store.setTextMode(sid,2,request,meta.revision))return text('Режим не включён: открой /sandbox из главного меню.',nav);
+  return text('Свободный ввод с ИИ включён только для искусственного персонажа. Например: «Осматриваюсь, затем жду пять минут». Цепочки до трёх явных действий проверяются по очереди и останавливаются при выборе, изменении условий или после разговора. Остальные действия вводи отдельно. /menu отключает режим. Не вводи личные данные.',[['Выйти из свободного ввода','sandbox_text_exit'],...nav]);
+ }
  if(action.startsWith('sandbox_text_enter:')){
   if(!meta.readable||Number(action.slice(19))!==meta.revision||!Number.isSafeInteger(request)||request<=meta.request||!await store.setTextMode(sid,true,request,meta.revision))return text('Режим не включён: открой /sandbox из главного меню.',nav);
-  return text('Свободный ввод включён только для искусственного персонажа. Пиши обычным текстом: «осматриваю окрестности», «жду пять минут», «где я?», «куда могу пойти?», «что продают?». Для диалога укажи имя и реплику после двоеточия. Намерения выполняются по одному. Без передачи текста в ИИ; /test_story остаётся отдельным режимом ИИ. /menu или кнопка выхода отключают свободный ввод. Не вводи личные данные.',[['Выйти из свободного ввода','sandbox_text_exit'],...nav]);
+  return text('Свободный ввод включён только для искусственного персонажа. Пиши обычным текстом: «осматриваю окрестности», «жду пять минут», «где я?», «куда могу пойти?», «что продают?». Для диалога укажи имя и реплику после двоеточия. До трёх действий можно связать «затем» или «потом»: осмотр, ожидание, исследование, путь и разговор. Цепочка останавливается при выборе, изменении условий или после разговора. Без ИИ; отдельный режим свободного ввода с ИИ доступен в /sandbox после выхода. /menu или кнопка выхода отключают свободный ввод. Не вводи личные данные.',[['Выйти из свободного ввода','sandbox_text_exit'],...nav]);
  }
  const matched=/^sandbox_(restore_offer|restore|erase_offer|erase):(\d+)$/.exec(action);
  if(matched){
   const [,kind,rev]=matched;
   if(Number(rev)!==meta.revision)return text('Кнопка устарела. Открой /sandbox.');
-  if(kind==='restore_offer'&&meta.backup)return text('Откатить только тестовый мир к предыдущему проверенному снимку? Последний ход будет потерян.',[['Подтвердить откат','sandbox_restore:'+rev],...nav]);
+  if(kind==='restore_offer'&&meta.backup)return text('Откатить только тестовый мир к предыдущему проверенному снимку? Последний сохранённый запрос будет отменён (если это цепочка, все её шаги). Последний ход будет потерян.',[['Подтвердить откат','sandbox_restore:'+rev],...nav]);
   if(kind==='erase_offer')return text('Удалить учебный мир, его память и резервный снимок? Личная анкета останется.',[['Подтвердить удаление теста','sandbox_erase:'+rev],...nav]);
   if(!Number.isSafeInteger(request)||request<=meta.request)return text('Запрос устарел. Открой /sandbox.');
   if(kind==='restore'&&meta.backup){
@@ -79,12 +86,12 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
  const quests=v.storylines?.map(q=>q.title+' — '+q.status).join('\n')||'Нет известных заданий';
  const ordinary=action==='sandbox_turn_text';
  const choice=v.decision?'\n\n'+v.decision.text+'\n'+v.decision.options.map((o,i)=>'• '+(ordinary?(i+1)+'. ':'/test ')+o.text).join('\n'):'';
- if(action==='sandbox_view')return text('Учебный мир: '+v.world.name+'\n'+v.location+' · '+v.time+'\nХод: '+saved.state.simulation.turn+' · Ревизия: '+saved.revision+'\nСредства: '+v.economy.cash+' '+v.economy.currency+'\nИнвентарь: '+items+'\nЗадания: '+quests+(saved.response?'\n\nПоследняя сохранённая сцена:\n'+saved.response:'')+'\n\nСвободные действия: /test осматриваюсь, /test жду 5 минут, /test исследую окрестности. ИИ: /test_ai осматриваюсь. Черновик: /test_prose осматриваюсь. Игровая сцена: /test_story осматриваюсь.\n'+notice+choice,buttons);
+ if(action==='sandbox_view')return text('Учебный мир: '+v.world.name+'\n'+v.location+' · '+v.time+'\nХод: '+saved.state.simulation.turn+' · Ревизия: '+saved.revision+'\nСредства: '+v.economy.cash+' '+v.economy.currency+'\nИнвентарь: '+items+'\nЗадания: '+quests+(saved.response?'\n\nПоследняя сохранённая сцена:\n'+saved.response:'')+'\n\nСвободный ввод: '+(mode?.enabled===2?'С ИИ':mode?.enabled===1?'Без ИИ':'Выключен')+'\nСвободные действия: /test осматриваюсь, /test жду 5 минут, /test исследую окрестности. ИИ: /test_ai осматриваюсь. Черновик: /test_prose осматриваюсь. Игровая сцена: /test_story осматриваюсь.\n'+notice+choice,buttons);
  if(!['sandbox_turn','sandbox_turn_ai','sandbox_turn_prose','sandbox_turn_story','sandbox_turn_text'].includes(action))return text('Открой /sandbox.',buttons);
  if(!Number.isSafeInteger(request)||request<0||request<saved.request)return text('Запрос устарел. Открой /sandbox.',buttons);
- if(ordinary&&(!mode?.enabled||request<=mode.request))return text('Свободный ввод выключен или запрос устарел.',nav);
+ if(ordinary&&(![1,2].includes(mode?.enabled)||request<=mode.request))return text('Свободный ввод выключен или запрос устарел.',nav);
  if(request===saved.request)return text(saved.response||'Запрос уже обработан.',buttons);
- const input=ordinary||action==='sandbox_turn_story'?parseTextIntent(saved.state,raw):parseFreeAction(saved.state,raw);
+ const input=ordinary?(parseTextSequence(raw)??parseTextIntent(saved.state,raw)):action==='sandbox_turn_story'?parseTextIntent(saved.state,raw):parseFreeAction(saved.state,raw);
  if(input.kind==='query'){
   const routes=v.geography?.routes.map(r=>r.destination+' — '+r.modes.filter(m=>m.minutes!==null).map(m=>m.name+' ('+m.minutes+' мин)').join(', ')).join('\n')||'Нет известных маршрутов';
   const markets=v.economy.markets.map(m=>m.name+': '+m.offers.map(o=>o.name+' ×'+o.stock+' (покупка '+o.buy+', продажа '+o.sell+')').join('; ')).join('\n')||'Нет доступных торговцев';
@@ -94,8 +101,11 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
  if(input.kind==='clarify')return text(input.reason+choice,buttons);
  // Validate the action before calling the atomic write. Database errors propagate
  // to the Worker for retry; don't falsely report success on an uncertain write.
- try{simulateTurn(saved.state,input,{npcVariant:0})}catch{return text('Действие недоступно по правилам учебного мира. Состояние не изменено.',buttons)}
- const r=await store.commit(sid,saved.revision,request,input,{useAI:!ordinary&&action!=='sandbox_turn',ai,literary:action==='sandbox_turn_prose',clean:ordinary||action==='sandbox_turn_story',modeRequest:ordinary?mode.request:null});
+ const first=input.kind==='sequence'?sequenceStep(saved.state,input.steps[0]):input;
+ if(first.kind==='clarify')return text(first.reason+choice,buttons);
+ try{simulateTurn(saved.state,first,{npcVariant:0})}catch{return text('Действие недоступно по правилам учебного мира. Состояние не изменено.',buttons)}
+ const r=await store.commit(sid,saved.revision,request,input,{useAI:ordinary?mode.enabled===2:action!=='sandbox_turn',ai,literary:action==='sandbox_turn_prose',clean:ordinary||action==='sandbox_turn_story',modeRequest:ordinary?mode.request:null,modeType:ordinary?mode.enabled:1});
+ if(r.status==='unchanged'&&r.response)return text(r.response+choice,buttons);
  if(r.status==='committed'||r.status==='duplicate')return text(r.response+'\n\n✅ Тестовый ход сохранён. Личная история не запущена.',ordinary?[['Выйти из свободного ввода','sandbox_text_exit'],...nav]:nav);
  return text('Ход не записан. Открой /sandbox и уточни действие.',nav);
 }

@@ -1460,3 +1460,103 @@ test('Reported observation typo in Telegram: bounded spelling variants, not gues
  }
  assert.deepEqual(parseTextIntent(s,'Говорю Мире: «Осматриваю окресности»'),{kind:'talk',npc:'n1',words:'Осматриваю окресности'});
 });
+
+test('Explicit sequences re-resolve each step, stop before decisions and never advance an unconfirmed later act',async()=>{
+ const {parseTextSequence}=await import('./intent.js');
+ const {runTextSequence}=await import('./sequence.js');
+ const {diagnosticFixture}=await import('./simulation.js');
+ const s=diagnosticFixture();s.story_id='synthetic-server-save';
+ s.simulation.locations[1].name='Архив';s.simulation.npcs[1].name='Смотритель';
+ const untouched=JSON.stringify(s);
+ assert.deepEqual(parseTextSequence('Сначала осматриваюсь, затем жду пять минут'),{kind:'sequence',steps:['осматриваюсь','жду пять минут']});
+ assert.equal(parseTextSequence('Осматриваюсь и жду пять минут'),null);
+ assert.equal(parseTextSequence('Осматриваюсь; жду минуту; жду час; осматриваюсь').kind,'clarify');
+ assert.equal(parseTextSequence('Говорю Мире: Привет, потом жду 5 минут').kind,'clarify');
+ assert.deepEqual(parseTextSequence('Осматриваюсь, затем говорю Мире: «Жду; потом вернусь»').steps,['Осматриваюсь','говорю Мире: «Жду; потом вернусь»']);
+ const r=await runTextSequence(s,['осматриваюсь','иду в архив','выбираю 2']);
+ assert.equal(r.state.simulation.pending,'e3');assert.equal(r.state.simulation.minute,8);
+ assert.equal(r.state.simulation.location,'a');assert.equal(r.state.simulation.turn,2);
+ assert.match(r.scene,/Обработано шагов: 2 из 3/);assert.match(r.scene,/отдельное решение/);
+ assert.ok(r.scene.endsWith('Какое решение принимаешь?'));assert.doesNotMatch(r.scene,/Что делаешь дальше\?/);
+ const blocked=await runTextSequence(r.state,['выбираю 2','осматриваюсь']);
+ assert.equal(blocked.changed,false);assert.equal(blocked.state,r.state);
+ const partial=await runTextSequence(s,['осматриваюсь','иду в неизвестное место','жду 5 минут']);
+ assert.equal(partial.state.simulation.turn,1);assert.match(partial.scene,/1 из 3/);
+ const noStart=await runTextSequence(s,['покупаю неизвестное','осматриваюсь']);assert.equal(noStart.changed,false);
+ assert.equal(JSON.stringify(s),untouched);
+ // The NPC is only reachable AFTER movement, so parsing against the initial
+ // location would fail. The sequence must re-resolve against the next state.
+ const open=structuredClone(s);open.simulation.events=[];
+ const moved=await runTextSequence(open,['иду в архив','говорю Смотритель: «Привет!»','жду пять минут']);
+ assert.equal(moved.state.simulation.location,'b');assert.equal(moved.state.simulation.minute,11);
+ assert.equal(moved.state.simulation.turn,2);
+ assert.match(moved.scene,/Ответ собеседника требует нового действия/);
+ assert.ok(records(moved.state.memory).some(x=>x.id==='turn-2-words'&&x.text==='Слова игрока: Привет!'));
+ await assert.rejects(()=>runTextSequence({...s,story_id:'real-story'},['осматриваюсь','жду 5 минут']),/Invalid synthetic sequence/);
+});
+
+test('Telegram AI text mode requires consent, guards raw speech, atomically saves and restores an entire sequence',async()=>{
+ const DB=d1(),log=[],calls=[];let seq=900,error=false;
+ const env={DB,AI:{run:async(_m,o)=>{
+  const data=JSON.parse(o.messages[1].content);calls.push(data);
+  assert.doesNotMatch(JSON.stringify(data),/RAW SECRET|REAL PROFILE|synthetic-server-save|telegram_id|consentAt/);
+  if(error)throw Error('quota exceeded');
+  if(data.candidates)return {response:{candidate:data.candidates[0].id}};
+  if(data.options)return {response:{variants:data.options.map(()=>0)}};
+  throw Error('unexpected model call');
+ }}};
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const update=text=>({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const msg=text=>run(update(text));
+ const click=(data,request=++seq)=>run({update_id:request,callback_query:{id:'x'+request,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const row=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1').get();
+ const snap=()=>JSON.parse(row().current);
+ const mode=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_text_v1').get();
+ const real=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['REAL PROFILE',...Array(7).fill(null)],memory:newMemory()})));
+  const original=real();
+  await msg('/sandbox');await click(button('sandbox_start:'));
+  await msg('/sandbox');await click(button('sandbox_ai_offer:'));const confirm=button('sandbox_ai_enter:');
+  assert.match(last().text,/Исходные слова, анкета и скрытая память не передаются/);
+  assert.equal(mode(),undefined);const initial=row();
+  await msg('Осматриваюсь');assert.deepEqual(row(),initial);assert.equal(calls.length,0);
+  await click(confirm);const confirmRequest=seq;assert.equal(mode().enabled,2);assert.deepEqual(row(),initial);
+  await msg('Где я?');assert.equal(calls.length,0);assert.deepEqual(row(),initial);
+  const chain=update('Осматриваюсь, затем жду пять минут');await run(chain);
+  const saved=row(),after=snap();assert.match(last().text,/Обработано шагов: 2 из 2/);
+  assert.equal(after.state.simulation.turn,2);assert.equal(after.state.simulation.minute,6);
+  assert.equal(after.revision,1);assert.equal(saved.previous,initial.current);
+  assert.ok(calls.length>0);const called=calls.length;
+  await run(chain);assert.deepEqual(row(),saved);assert.equal(calls.length,called);
+  const npc=after.state.simulation.npcs.find(n=>n.location===after.state.simulation.location&&!n.transit).name;
+  await msg('Говорю '+npc+': «Привет! RAW SECRET»');
+  assert.ok(calls.some(c=>c.candidates));assert.doesNotMatch(last().text,/RAW SECRET/);
+  error=true;const beforeFallback=snap();
+  await msg('Осматриваюсь');assert.match(last().text,/Тестовый ход сохранён/);
+  assert.equal(snap().state.simulation.turn,beforeFallback.state.simulation.turn+1);
+  assert.doesNotMatch(last().text,/quota|Литературный ИИ-черновик/);
+  await msg('/sandbox');const beforeRestore=snap();
+  await click(button('sandbox_restore_offer:'));await click(button('sandbox_restore:'));
+  assert.equal(mode().enabled,0);assert.equal(snap().state.simulation.turn,beforeRestore.state.simulation.turn-1);
+  await click(confirm,confirmRequest);assert.equal(mode().enabled,0);
+  await msg('/sandbox');await click(button('sandbox_text_enter:'));
+  const noAI=calls.length,pre=snap();
+  await msg('Осматриваюсь, затем жду две минуты');assert.equal(calls.length,noAI);assert.equal(snap().state.simulation.turn,pre.state.simulation.turn+2);
+  await msg('/sandbox');await click(button('sandbox_restore_offer:'));await click(button('sandbox_restore:'));
+  assert.deepEqual(snap().state,pre.state);assert.equal(mode().enabled,0);
+  // Revoke while the first AI request is in flight. The sequence must not
+  // make a second provider call or commit even the already simulated step.
+  await msg('/sandbox');await click(button('sandbox_ai_offer:'));await click(button('sandbox_ai_enter:'));
+  const beforeExit=row();let signal,release,lateCalls=0;
+  const started=new Promise(resolve=>{signal=resolve}),gate=new Promise(resolve=>{release=resolve});
+  env.AI={run:async(_m,o)=>{lateCalls++;signal();await gate;const data=JSON.parse(o.messages[1].content);return {response:{variants:data.options.map(()=>0)}}}};
+  const inFlight=msg('Осматриваюсь, затем осматриваюсь');
+  await started;await msg('/menu');release();await inFlight;
+  assert.equal(lateCalls,1);assert.equal(mode().enabled,0);assert.deepEqual(row(),beforeExit);
+  assert.match(last().text,/Ход не записан/);
+  assert.deepEqual(real(),original);
+ }finally{DB.sql.close()}
+});

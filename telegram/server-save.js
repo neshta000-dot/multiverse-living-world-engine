@@ -5,6 +5,7 @@ import {simulateTurn,gameTime} from './simulation.js';
 import {renderScene,sceneFacts} from './narrative.js';
 import {renderCleanScene} from './story-render.js';
 import {sandboxAITurn,storyPhraseOptions} from './sandbox-ai.js';
+import {runTextSequence} from './sequence.js';
 import {records,markCheckpoint} from './memory.js';
 const MAX=700000;
 export const SANDBOX_TABLE='mlw_sandbox_v1';
@@ -48,11 +49,11 @@ export function serverSave(db,{owner=null}={}){
   async init(){await db.prepare(createTable(TABLE)).run();if(owner)await db.prepare('CREATE TABLE IF NOT EXISTS '+MODE_TABLE+' (test_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, request INTEGER NOT NULL)').run();},
   async textMode(id){ensure(owner&&idOk(id));return db.prepare('SELECT enabled,request FROM '+MODE_TABLE+' WHERE test_id=?').bind(id).first()},
   async setTextMode(id,enabled,request,revision){
-   ensure(owner&&idOk(id)&&int(request));
+   ensure(owner&&idOk(id)&&int(request)&&[false,true,2].includes(enabled));
    // Navigation and mode changes do not write a world snapshot or a backup.
    // An older delivery cannot reopen a mode after a newer exit.
    const condition=enabled?" AND revision=? AND current<>'' AND last_request<? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND json_extract(state,'$.session')=? AND json_extract(state,'$.screen')='menu')":"";
-   const q=await db.prepare('INSERT INTO '+MODE_TABLE+' (test_id,enabled,request) SELECT test_id,?,? FROM '+TABLE+' WHERE test_id=?'+condition+guard+' ON CONFLICT(test_id) DO UPDATE SET enabled=excluded.enabled,request=excluded.request WHERE request<excluded.request').bind(enabled?1:0,request,id,...(enabled?[revision,request,...auth]:[]),...auth).run();
+   const q=await db.prepare('INSERT INTO '+MODE_TABLE+' (test_id,enabled,request) SELECT test_id,?,? FROM '+TABLE+' WHERE test_id=?'+condition+guard+' ON CONFLICT(test_id) DO UPDATE SET enabled=excluded.enabled,request=excluded.request WHERE request<excluded.request').bind(enabled===2?2:enabled?1:0,request,id,...(enabled?[revision,request,...auth]:[]),...auth).run();
    return q.meta.changes===1;
   },
   async inspect(id){
@@ -76,21 +77,34 @@ export function serverSave(db,{owner=null}={}){
    return r.meta.changes===1;
   },
   async read(id){return current(id,await row(id))},
-  async commit(id,revision,request,input,{useAI=false,ai=null,literary=false,clean=false,modeRequest=null}={}){
+  async commit(id,revision,request,input,{useAI=false,ai=null,literary=false,clean=false,modeRequest=null,modeType=1}={}){
    ensure(int(revision)&&int(request));
    const r=await row(id),old=await current(id,r);
    if(request===r.last_request)return {status:'duplicate',revision:r.revision,response:old.response};
    if(request<r.last_request||revision!==r.revision)return {status:'stale',revision:r.revision};
-   const result=owner&&useAI?await sandboxAITurn(old.state,input,ai,{literary,clean}):simulateTurn(old.state,input,{npcVariant:0});
-   if(!result.changed)return {status:'unchanged',revision:r.revision};
+   const modeStillActive=async()=>{
+    const m=await db.prepare('SELECT enabled,request FROM '+MODE_TABLE+' WHERE test_id=?').bind(id).first();
+    return m?.enabled===modeType&&m.request===modeRequest;
+   };
+   if(modeRequest!==null){
+    ensure(owner&&int(modeRequest)&&[1,2].includes(modeType)&&request>modeRequest&&useAI===(modeType===2),'Invalid text mode');
+    if(!await modeStillActive())return {status:'conflict'};
+    // Recheck consent before every provider call, not just before the first step.
+    // An already in-flight call cannot be cancelled here; later calls are blocked.
+    if(useAI&&typeof ai?.run==='function'){const provider=ai;ai={run:async(...args)=>{if(!await modeStillActive())throw Error('AI text mode closed');return provider.run(...args)}};}
+   }
+   const result=input.kind==='sequence'?(owner&&modeRequest!==null?await runTextSequence(old.state,input.steps,{useAI,ai,stillActive:modeStillActive}):null):owner&&useAI?await sandboxAITurn(old.state,input,ai,{literary,clean}):simulateTurn(old.state,input,{npcVariant:0});
+   ensure(result,'Sequences require an explicit synthetic text mode');
+   if(result.cancelled)return {status:'conflict'};
+   if(!result.changed)return {status:'unchanged',revision:r.revision,response:result.scene};
    // Mark a checkpoint only in the exact payload whose atomic write contains the full state.
    if(result.checkpointDue.length)result.state.memory=markCheckpoint(result.state.memory,result.checkpointDue);
    const facts=owner&&clean&&!useAI?sceneFacts(old.state,result):null;
    const scene=owner?(result.scene??(facts?renderCleanScene(old.state,result,facts,facts.map(r=>storyPhraseOptions(r)[0])):renderScene(old.state,result))):'';
-   const response=owner?(scene.length<=3600?scene:Array.from(scene).slice(0,1700).join('')+'…\n\nОткрой /sandbox для текущего состояния и решения.'):'Ход '+result.state.simulation.turn+' · '+result.view.time;
+   const response=owner?(scene.length<=3600?scene:Array.from(scene).slice(0,1500).join('')+'…\n\n'+(input.kind==='sequence'?(result.view.decision?(result.view.decision.text+'\n'+result.view.decision.options.map(o=>'• '+o.text).join('\n')).slice(0,1500)+'\nКакое решение принимаешь?':'Что делаешь дальше?')+'\n\n':'')+'Открой /sandbox для текущего состояния и решения.'):'Ход '+result.state.simulation.turn+' · '+result.view.time;
    const p=await pack(id,r.revision+1,request,result.state,response);
-   const modeGuard=modeRequest===null?'':' AND EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND enabled=1 AND request=?)';
-   const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,previous=current,previous_checksum=checksum,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=?'+guard+modeGuard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,...auth,...(modeRequest===null?[]:[id,modeRequest])).run();
+   const modeGuard=modeRequest===null?'':' AND EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND enabled=? AND request=?)';
+   const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,previous=current,previous_checksum=checksum,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=?'+guard+modeGuard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,...auth,...(modeRequest===null?[]:[id,modeType,modeRequest])).run();
    return changed.meta.changes===1?{status:'committed',revision:r.revision+1,response}:{status:'conflict'};
   },
   async recover(id,{revision,request,confirmed}){

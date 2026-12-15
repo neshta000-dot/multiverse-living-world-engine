@@ -296,7 +296,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const checkpointDue=[...new Set([...milestones,...(mem.significant_turns-mem.last_checkpoint_turn>=12?['12 significant turns']:[])])];
  validate(next);
  // A requested checkpoint is not marked complete; persistence/export must actually create it.
- return {state:next,view:publicView(next),changed:true,checkpointDue,reactionPlan};
+ return {state:next,view:publicView(next),changed:true,checkpointDue,reactionPlan,chainStop:interrupted||!!move&&w.location!==move.to||input.kind==='talk'&&!talk};
 }
 // Future coordinator bridge. A dry run validates the action and detects interruption
 // before any model call. The model cannot alter state; only an allowed NPC choice is used.
