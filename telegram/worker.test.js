@@ -2189,3 +2189,245 @@ test('Polished Telegram help and saved scene are read-only; NPC repeats use own 
   assert.deepEqual(profile(),original);
  }finally{DB.sql.close()}
 });
+
+test('Pre-release endurance: two synthetic Telegram sessions, 20 simulated days, mixed AI failures, archived dialogue, checkpoints and rollback',async()=>{
+ const DB=d1(),log=new Map();let seq=7000,aiCalls=0,failed=0,malformed=0,privacyLeak=false;
+ const env={DB,AI:{run:async(_model,o)=>{
+  const data=JSON.parse(o.messages[1].content);++aiCalls;
+  privacyLeak||=/PROFILE_SENTINEL|RAW_SENTINEL|telegram_id|known_record_ids|synthetic-server-save|consentAt/.test(JSON.stringify(data));
+  if(aiCalls%3===0){failed++;throw Error('synthetic provider unavailable')}
+  if(aiCalls%3===1){malformed++;return {response:'not valid json'}}
+  if(data.candidates)return {response:{candidate:data.candidates.find(c=>c.action===data.preferred)?.id??data.candidates[0].id}};
+  return {response:{variants:data.options.map(()=>0)}};
+ }}};
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage'){
+  assert.ok(b.text.length<=3800);
+  for(const k of b.reply_markup?.inline_keyboard?.flat()??[])assert.ok(Buffer.byteLength(k.callback_data)<=64);
+  log.set(b.chat_id,b);
+ }});
+ const update=(id,text)=>({update_id:++seq,message:{from:{id},chat:{id,type:'private'},text}});
+ const msg=(id,text)=>run(update(id,text));
+ const click=(id,data)=>{const i=++seq;return run({update_id:i,callback_query:{id:'endurance'+i,from:{id},message:{chat:{id,type:'private'}},data}})};
+ const button=(id,p)=>log.get(id).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const rows=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1 ORDER BY test_id').all();
+ const row=id=>rows().find(r=>r.test_id===id);
+ const snap=id=>JSON.parse(row(id).current);
+ const profiles=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 ORDER BY telegram_id').all();
+ const start=async id=>{await msg(id,'/sandbox');await click(id,button(id,'sandbox_start:'));await msg(id,'/sandbox');await click(id,button(id,'sandbox_ai_offer:'));await click(id,button(id,'sandbox_ai_enter:'))};
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  for(const id of [7101,7102]) DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run(String(id),JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['PROFILE_SENTINEL_'+id,...Array(7).fill(null)],memory:newMemory()})));
+  const original=profiles();
+  await start(7101);const a=rows()[0].test_id;
+  await start(7102);const b=rows().find(r=>r.test_id!==a).test_id;
+  const master=snap(a).state.simulation.npcs[0].name;
+  const say=text=>msg(7101,'Говорю '+master+': '+text);
+  await say('Обещаю поговорить позже');assert.match(log.get(7101).text,/Буду помнить/);
+  const promiseRef=records(snap(a).state.memory).find(r=>r.id.endsWith('-agreement')).id;
+  await msg(7102,'Осматриваюсь');const isolated=row(b);
+  let maxSize=0;
+  for(let day=0;day<20;day++){
+   const pre=snap(a);
+   await msg(7101,'Жду 24 часа');
+   await msg(7101,'Осматриваюсь, затем жду пять минут');
+   await say('Расскажи о себе');
+   await say('Привет RAW_SENTINEL');
+   const post=snap(a);assert.equal(post.state.simulation.turn,pre.state.simulation.turn+5);
+   assert.equal(post.state.simulation.minute,pre.state.simulation.minute+1448);
+   assert.equal(post.state.memory.significant_turns,post.state.simulation.turn);
+   assert.doesNotMatch(log.get(7101).text,/RAW_SENTINEL|provider unavailable|not valid json|Литературный ИИ-черновик/);
+   assert.deepEqual(row(b),isolated);
+   maxSize=Math.max(maxSize,Buffer.byteLength(row(a).current));
+  }
+  const long=snap(a);
+  assert.equal(long.state.simulation.turn,101);assert.ok(long.state.memory.archive.length>0);
+  assert.ok(long.state.memory.checkpoints.length>=8);
+  assert.ok(records(long.state.memory).some(r=>r.id===promiseRef));
+  assert.ok(long.state.memory.archive.some(x=>x.records.some(r=>r.id.endsWith('-reply'))));
+  await say('О чём мы договорились?');assert.match(log.get(7101).text,/обещание продолжить разговор/);
+  await say('Продолжим разговор');assert.match(log.get(7101).text,/Слово сдержано/);
+  const saved=row(a),before=snap(a);
+  const replay=update(7101,'Осматриваюсь, затем жду пять минут');await run(replay);
+  const after=row(a),calls=aiCalls;
+  await run(replay);assert.deepEqual(row(a),after);assert.equal(aiCalls,calls);
+  assert.equal(snap(a).state.simulation.turn,before.state.simulation.turn+2);
+  await msg(7101,'/sandbox');await click(7101,button(7101,'sandbox_restore_offer:'));await click(7101,button(7101,'sandbox_restore:'));
+  assert.deepEqual(snap(a).state,before.state);assert.deepEqual(snap(a).narration,before.narration);
+  assert.ok(row(a).revision>saved.revision);assert.deepEqual(row(b),isolated);
+  assert.deepEqual(profiles(),original);assert.ok(failed>0&&malformed>0);assert.equal(privacyLeak,false);
+  console.log('Endurance metrics:',JSON.stringify({days:20,turnsBeforeRollback:105,aiCalls,failed,malformed,maxSnapshotBytes:maxSize,checkpoints:long.state.memory.checkpoints.length,archiveGroups:long.state.memory.archive.length}));
+ }finally{DB.sql.close()}
+});
+
+test('Legacy inline snapshots cross 700 KB losslessly into atomic UTF-8 parts and recover across the boundary',async()=>{
+ const {serverSave}=await import('./server-save.js');
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const DB=d1(),store=serverSave(DB);
+ const state={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const id='test-12345678-1234-1234-1234-123456789012';
+ // An intentionally large synthetic archive, not a claim that this many
+ // records came from real play. Size exactly below the legacy byte cap.
+ const archive={summary:'Synthetic capacity fixture',records:[]};state.memory.archive.push(archive);
+ const size=()=>Buffer.byteLength(JSON.stringify({format:'mlw-synthetic-server-v1',revision:0,request:-1,state,response:''}));
+ for(let i=0;size()<695000;i++)archive.records.push({id:'capacity-'+i,version:1,game_time:'День 1 00:00',text:'Я😀'.repeat(500),status:'observed',visibility:'player',refs:[],kind:'world'});
+ const remain=699700-size();assert.ok(remain>150);
+ archive.records.push({id:'capacity-tail',version:1,game_time:'День 1 00:00',text:'x',status:'observed',visibility:'player',refs:[],kind:'world'});
+ archive.records.at(-1).text+='x'.repeat(699700-size());
+ assert.equal(size(),699700);
+ try{
+  await store.init();assert.equal(await store.create(id,state),true);
+  const before=await store.read(id),raw=DB.sql.prepare('SELECT * FROM mlw_save_diagnostics_v1').get();
+  assert.equal(JSON.parse(raw.current).format,'mlw-synthetic-server-v1');
+  const first=await store.commit(id,0,1,{kind:'observe'});assert.equal(first.status,'committed');
+  const after=await serverSave(DB).read(id);
+  assert.equal(after.state.simulation.turn,1);
+  assert.deepEqual(after.state.memory.archive[0],before.state.memory.archive[0]);
+  const head=DB.sql.prepare('SELECT * FROM mlw_save_diagnostics_v1').get(),manifest=JSON.parse(head.current);
+  assert.equal(head.previous,raw.current);assert.equal(manifest.format,'mlw-synthetic-parts-v1');assert.ok(manifest.bytes>700000);
+  const parts=DB.sql.prepare('SELECT * FROM mlw_save_diagnostic_parts_v1 ORDER BY part').all();
+  assert.equal(parts.length,manifest.count);
+  assert.ok(parts.every(x=>Buffer.byteLength(x.data)<=256000));
+  assert.equal(Buffer.byteLength(parts.map(x=>x.data).join('')),manifest.bytes);
+  assert.equal((await store.commit(id,0,1,{kind:'observe'})).status,'duplicate');
+  assert.equal((await store.recover(id,{revision:1,request:2,confirmed:true})).status,'restored');
+  assert.deepEqual((await store.read(id)).state,before.state);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM mlw_save_diagnostic_parts_v1').get().n,0);
+  assert.equal((await store.commit(id,2,3,{kind:'observe'})).status,'committed');
+  assert.equal((await store.inspect(id)).readable,true);
+  await store.remove(id);assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM mlw_save_diagnostic_parts_v1').get().n,0);
+ }finally{DB.sql.close()}
+});
+
+
+test('Chunked synthetic save: multi-megabyte state, failed batch, lost acknowledgement, concurrent commit, corruption and cleanup',async()=>{
+ const {serverSave}=await import('./server-save.js');
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const DB=d1(),store=serverSave(DB),id='test-'+crypto.randomUUID(),other='test-'+crypto.randomUUID();
+ const state={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const entries=Array.from({length:520},(_,i)=>({id:'synthetic-large-'+i,version:1,game_time:'День 1 00:00',text:'Данные 🧪 '.repeat(300),status:'observed',visibility:'player',refs:i?['synthetic-large-'+(i-1)]:[],kind:'world'}));
+ state.memory.archive.push({summary:'Synthetic stress archive',records:entries});
+ const head=()=>DB.sql.prepare('SELECT * FROM mlw_save_diagnostics_v1 WHERE test_id=?').get(id);
+ const parts=()=>DB.sql.prepare('SELECT * FROM mlw_save_diagnostic_parts_v1 WHERE test_id=? ORDER BY snapshot_id,part').all(id);
+ try{
+  await store.init();assert.ok(await store.create(id,state));assert.ok(await store.create(other,state));
+  const base=await store.read(id),foreign=await store.read(other);
+  assert.deepEqual(base.state,state);assert.ok(JSON.parse(head().current).bytes>2_000_000);
+  const raw=head(),oldParts=parts();
+  // Inject an SQL failure after the head update, within the same actual
+  // SQLite transaction; then prove the head and every part rolled back.
+  const failure={prepare:DB.prepare.bind(DB),batch:stmts=>DB.batch([...stmts.slice(0,2),DB.prepare('INSERT INTO deliberately_missing_table VALUES (1)'),...stmts.slice(2)])};
+  await assert.rejects(()=>serverSave(failure).commit(id,0,10,{kind:'observe'}));
+  assert.deepEqual(head(),raw);assert.deepEqual(parts(),oldParts);
+  const lost={prepare:DB.prepare.bind(DB),async batch(stmts){await DB.batch(stmts);throw Error('synthetic lost acknowledgement')}};
+  await assert.rejects(()=>serverSave(lost).commit(id,0,10,{kind:'observe'}),/lost acknowledgement/);
+  const saved=await store.read(id);assert.equal(saved.state.simulation.turn,1);
+  assert.equal((await store.commit(id,0,10,{kind:'wait',minutes:5})).status,'duplicate');
+  assert.deepEqual((await store.read(id)).state.memory.archive[0],base.state.memory.archive[0]);
+  const race=await Promise.all([store.commit(id,1,11,{kind:'wait',minutes:1}),store.commit(id,1,12,{kind:'wait',minutes:2})]);
+  assert.equal(race.filter(x=>x.status==='committed').length,1);
+  const h=head(),current=JSON.parse(h.current),previous=JSON.parse(h.previous);
+  assert.deepEqual(new Set(parts().map(p=>p.snapshot_id)),new Set([current.snapshot,previous.snapshot]));
+  // Corrupt a part of current without altering the previous snapshot.
+  DB.sql.prepare('UPDATE mlw_save_diagnostic_parts_v1 SET data=? WHERE test_id=? AND snapshot_id=? AND part=0').run('corrupted',id,current.snapshot);
+  assert.equal((await store.inspect(id)).readable,false);assert.equal((await store.inspect(id)).backup,true);
+  assert.equal((await store.recover(id,{revision:2,request:13,confirmed:true})).status,'restored');
+  assert.deepEqual((await store.read(id)).state,saved.state);
+  assert.deepEqual(await store.read(other),foreign);
+  const before=parts();
+  // An expired disposable test is removed along with its parts, without
+  // touching the other synthetic session.
+  DB.sql.prepare('UPDATE mlw_save_diagnostics_v1 SET touched=0 WHERE test_id=?').run(id);
+  await store.cleanup();assert.equal(parts().length,0);assert.ok(before.length>0);assert.deepEqual(await store.read(other),foreign);
+  await store.remove(other);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM mlw_save_diagnostic_parts_v1').get().n,0);
+ }finally{DB.sql.close()}
+});
+
+test('Telegram chunked sandbox: read, text-mode commit, guarded erasure and profile deletion preserve other synthetic user',async()=>{
+ const {serverSave,SANDBOX_PARTS}=await import('./server-save.js');
+ const {deleteSandboxAndPlayer}=await import('./sandbox.js');
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const DB=d1(),log=[];let seq=8100;
+ const env={DB,AI:{run:async()=>{throw Error('No provider expected')}}};
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=(id,text)=>run({update_id:++seq,message:{from:{id},chat:{id,type:'private'},text}});
+ const click=(id,data)=>{const i=++seq;return run({update_id:i,callback_query:{id:'chunk'+i,from:{id},message:{chat:{id,type:'private'}},data}})};
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const parts=id=>DB.sql.prepare('SELECT COUNT(*) n FROM '+SANDBOX_PARTS+' WHERE test_id=?').get(id).n;
+ const state={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ state.memory.archive.push({summary:'Synthetic large Telegram archive',records:Array.from({length:260},(_,i)=>({id:'test-event-'+i,version:1,game_time:'День 1 00:00',text:'событие🧪'.repeat(240),status:'observed',visibility:'player',refs:[],kind:'world'}))});
+ const sid=async(id,session)=>{const hex=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('sandbox-v1:'+id+':'+session))),x=>x.toString(16).padStart(2,'0')).join('').slice(0,32);return 'test-'+[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-')};
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const session='a1234567890b',ids=['8101','8102'];
+  for(const id of ids)DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run(id,JSON.stringify(player({session,sourceConsent:false,confirmed:false,profile:['SYNTHETIC_SENTINEL_'+id,...Array(7).fill(null)],memory:newMemory()})));
+  const [a,b]=await Promise.all(ids.map(id=>sid(id,session))),[sa,sb]=ids.map(id=>serverSave(DB,{owner:{id,session}}));
+  await sa.init();await sa.create(a,state,1);await sb.create(b,state,1);
+  const foreign=await sb.read(b),foreignParts=parts(b),profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1 ORDER BY telegram_id').all();
+  assert.ok(parts(a)>0&&foreignParts>0);
+  await msg(8101,'/sandbox');assert.match(last().text,/Ход: 0/);
+  await click(8101,button('sandbox_text_enter:'));await msg(8101,'Осматриваюсь, затем жду пять минут');
+  assert.match(last().text,/Тестовый ход сохранён/);
+  const saved=await sa.read(a);assert.equal(saved.state.simulation.turn,2);assert.deepEqual(saved.state.memory.archive[0],state.memory.archive[0]);
+  await msg(8101,'/sandbox');await click(8101,button('sandbox_restore_offer:'));await click(8101,button('sandbox_restore:'));
+  assert.deepEqual((await sa.read(a)).state,state);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1 ORDER BY telegram_id').all(),profiles);
+  const before=parts(a);assert.equal((await deleteSandboxAndPlayer(DB,'8101',session,0)).meta.changes,0);assert.equal(parts(a),before);
+  await msg(8101,'/sandbox');await click(8101,button('sandbox_erase_offer:'));await click(8101,button('sandbox_erase:'));assert.equal(parts(a),0);
+  assert.equal((await sa.inspect(a)).deleted,true);
+  assert.ok(await sa.create(a,state,++seq));assert.ok(parts(a)>0);
+  assert.equal((await deleteSandboxAndPlayer(DB,'8101',session,1)).meta.changes,1);
+  assert.equal(parts(a),0);assert.equal(await sa.inspect(a),null);
+  assert.deepEqual(await sb.read(b),foreign);assert.equal(parts(b),foreignParts);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),[profiles[1]]);
+ }finally{DB.sql.close()}
+});
+
+test('Dedicated Telegram large-save diagnostic never accesses real or existing sandbox state and removes all temporary parts',async()=>{
+ const DB=d1(),log=[];let seq=9000;
+ const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>{const i=++seq;return run({update_id:i,callback_query:{id:'large'+i,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['SYNTHETIC PROFILE SENTINEL',...Array(7).fill(null)],memory:newMemory()})));
+  const profile=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_large_saves'));
+  assert.match(last().text,/ПРОВЕРКА БОЛЬШИХ СОХРАНЕНИЙ/);assert.equal((last().text.match(/✅/g)||[]).length,6);
+  assert.doesNotMatch(last().text,/❌|SYNTHETIC PROFILE SENTINEL/);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM mlw_save_diagnostics_v1').get().n,0);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM mlw_save_diagnostic_parts_v1').get().n,0);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profile);
+ }finally{DB.sql.close()}
+});
+
+test('Synthetic safety ceiling rejects a new turn without dropping any saved event',async()=>{
+ const {serverSave}=await import('./server-save.js');
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const DB=d1(),store=serverSave(DB),id='test-'+crypto.randomUUID();
+ const state={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const archive={summary:'Synthetic operation ceiling',records:[]};state.memory.archive.push(archive);
+ const size=()=>Buffer.byteLength(JSON.stringify({format:'mlw-synthetic-server-v1',revision:0,request:-1,state,response:''}));
+ const target=8*1024*1024-4096-150;
+ const make=(i,text)=>({id:'synthetic-ceiling-'+i,version:1,game_time:'День 1 00:00',text,status:'observed',visibility:'player',refs:[],kind:'world'});
+ let bytes=size(),i=0;
+ while(true){
+  const rec=make(i,'x'.repeat(3900)),n=Buffer.byteLength(JSON.stringify(rec))+(i?1:0);
+  if(bytes+n>target-200)break;
+  archive.records.push(rec);bytes+=n;i++;
+ }
+ archive.records.push(make(i,'x'));
+ archive.records.at(-1).text+='x'.repeat(target-size());
+ assert.equal(size(),target);
+ try{
+  await store.init();assert.equal(await store.create(id,state),true);
+  const snapshot=await store.read(id),head=DB.sql.prepare('SELECT * FROM mlw_save_diagnostics_v1').get();
+  const parts=()=>DB.sql.prepare('SELECT * FROM mlw_save_diagnostic_parts_v1 ORDER BY part').all();
+  const before=parts();
+  assert.equal((await store.commit(id,0,1,{kind:'observe'})).status,'capacity');
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_save_diagnostics_v1').get(),head);
+  assert.deepEqual(parts(),before);assert.deepEqual(await store.read(id),snapshot);
+  await store.remove(id);assert.equal(parts().length,0);
+ }finally{DB.sql.close()}
+});

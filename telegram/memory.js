@@ -46,8 +46,8 @@ export function publicMemory(m){
  return out;
 }
 export function npcContext(m,npcId){
- const known=Object.hasOwn(m.npc_memory,npcId)?m.npc_memory[npcId].known_record_ids:[];
- return records(m).filter(r=>known.includes(r.id)).map(copy);
+ const known=new Set(Object.hasOwn(m.npc_memory,npcId)?m.npc_memory[npcId].known_record_ids:[]);
+ return records(m).filter(r=>known.has(r.id)).map(copy);
 }
 export function setNpcKnowledge(m,npcId,ids,lastInteraction=null,obligations=[]){
  if(!/^[A-Za-z0-9_-]{1,80}$/.test(npcId)||['__proto__','constructor','prototype'].includes(npcId)||!Array.isArray(ids)||ids.some(id=>!records(m).some(r=>r.id===id))||(lastInteraction!==null&&typeof lastInteraction!=='string')||!Array.isArray(obligations)||obligations.some(x=>typeof x!=='string'))throw Error('Invalid NPC memory');

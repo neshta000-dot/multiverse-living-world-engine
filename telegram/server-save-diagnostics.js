@@ -51,3 +51,36 @@ export async function serverSaveDiagnostics(db){
  }finally{const a=await store.remove(id);const b=await store.remove(other);cleanup=a&&b}
  return {...result,checks:{...result.checks,cleanup}};
 }
+
+// Explicit separate production-binding diagnostic. No player table, AI,
+// personal story or existing sandbox row is read or modified.
+export async function largeSaveDiagnostics(db){
+ const store=serverSave(db),id='test-'+crypto.randomUUID();
+ const s=fixture();
+ s.memory.archive.push({summary:'Synthetic capacity diagnostic',records:Array.from({length:250},(_,i)=>({id:'capacity-event-'+i,version:1,game_time:'День 1 00:00',text:'Событие 🧪 '.repeat(230),status:'observed',visibility:'player',refs:i?['capacity-event-'+(i-1)]:[],kind:'world'}))});
+ await store.init();await store.cleanup();
+ let result,cleanup=false;
+ try{
+  const created=await store.create(id,s);
+  const head=await db.prepare('SELECT current FROM mlw_save_diagnostics_v1 WHERE test_id=?').bind(id).first();
+  const manifest=JSON.parse(head.current);
+  const loaded=await store.read(id);
+  const committed=await store.commit(id,0,10,{kind:'observe'});
+  const fresh=await store.read(id);
+  const duplicate=await store.commit(id,0,10,{kind:'wait',minutes:10});
+  const restored=await store.recover(id,{revision:1,request:11,confirmed:true});
+  const recovered=await store.read(id);
+  result={checks:{
+   parts:created&&manifest.format==='mlw-synthetic-parts-v1'&&manifest.bytes>700000&&manifest.count>1,
+   read:same(loaded.state,s),
+   commit:committed.status==='committed'&&fresh.state.simulation.turn===1&&same(fresh.state.memory.archive[0],s.memory.archive[0]),
+   duplicate:duplicate.status==='duplicate'&&duplicate.response===committed.response,
+   recover:restored.status==='restored'&&same(recovered.state,s)
+  },bytes:manifest.bytes,parts:manifest.count};
+ }finally{
+  const removed=await store.remove(id);
+  const remaining=await db.prepare('SELECT COUNT(*) AS n FROM mlw_save_diagnostic_parts_v1 WHERE test_id=?').bind(id).first();
+  cleanup=removed&&remaining.n===0;
+ }
+ return {...result,checks:{...result.checks,cleanup}};
+}

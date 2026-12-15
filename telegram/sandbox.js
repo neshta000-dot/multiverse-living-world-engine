@@ -1,6 +1,6 @@
 // Interactive test-only adapter. Player identity is used only for authorization;
 // no real profile, settings, world, or memory enter the synthetic snapshot.
-import {serverSave,SANDBOX_TABLE,MODE_TABLE} from './server-save.js';
+import {serverSave,SANDBOX_TABLE,MODE_TABLE,SANDBOX_PARTS} from './server-save.js';
 import {generateWorld,compileWorld} from './worlds.js';
 import {newMemory} from './memory.js';
 import {simulateTurn} from './simulation.js';
@@ -27,11 +27,12 @@ export async function deleteSandboxAndPlayer(db,id,session,rev){
  await serverSave(db,{owner:{id,session}}).init();
  // Same transaction: if the player revision has changed, delete neither.
  const result=await db.batch([
+  db.prepare('DELETE FROM '+SANDBOX_PARTS+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+MODE_TABLE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+SANDBOX_TABLE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare("DELETE FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?").bind(id,rev,session)
  ]);
- return result[2];
+ return result[3];
 }
 export async function interactiveSandbox({db,id,session,action,raw,request,display,ai}){
  const store=serverSave(db,{owner:{id,session}}),sid=await key(id,session);
@@ -109,6 +110,7 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
  if(first.kind==='clarify')return text(first.reason+choice,buttons);
  try{simulateTurn(saved.state,first,{npcVariant:0})}catch{return text('Действие недоступно по правилам учебного мира. Состояние не изменено.',buttons)}
  const r=await store.commit(sid,saved.revision,request,input,{useAI:ordinary?mode.enabled===2:action!=='sandbox_turn',ai,literary:action==='sandbox_turn_prose',clean:ordinary||action==='sandbox_turn_story',modeRequest:ordinary?mode.request:null,modeType:ordinary?mode.enabled:1});
+ if(r.status==='capacity')return text('Достигнут текущий технический предел размера тестового сохранения. Ход не выполнен, все прежние события сохранены. Не удаляй полигон для продолжения.',buttons);
  if(r.status==='unchanged'&&r.response)return text(r.response+choice,buttons);
  if(r.status==='committed'||r.status==='duplicate')return text(r.response+'\n\n✅ Тестовый ход сохранён. Личная история не запущена.',ordinary?[['Выйти из свободного ввода','sandbox_text_exit'],...nav]:nav);
  return text('Ход не записан. Открой /sandbox и уточни действие.',nav);
