@@ -10,6 +10,7 @@ import {validateSocial,advanceSocial} from './social.js';
 import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
+import {applyEmotionalOutcome} from './emotional-memory.js';
 import {conversationEnabled,conversationIntent,openCommitments,replaceCommitments,conversationResponse,commitmentEvents} from './conversation.js';
 import {canPerceive,perceiveLocal,nonverbalCue} from './perception.js';
 import {requestAIJson} from './ai-json.js';
@@ -246,7 +247,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   const plan=npcPlan(talk,m);
   // Outgoing characters may make time for a concrete request without
   // abandoning their current job. Stress/exhaustion prohibitions still win.
-  if(conversations&&conversationIntent(input.words)&&talk.temperament==='outgoing'&&plan.options.includes('respond')&&(talk.psychology?.fatigue??0)<700)plan.preferred='respond';
+  if(conversations&&conversationIntent(input.words)&&talk.temperament==='outgoing'&&plan.options.includes('respond')&&(talk.psychology?.fatigue??0)<700&&(talk.relations.trust??0)>=-20&&(talk.relations.suspicion??0)<35)plan.preferred='respond';
   const choice=npcChoice===undefined?plan.preferred:npcChoice;reactionPlan=plan;
   if(!plan.options.includes(choice))fail('Invalid NPC choice');
   const messages={respond:'NPC выслушал обращение.',withdraw:'NPC прекратил общение.',observe:'NPC наблюдает.',pursue_goal:'NPC занят собственной целью.'};
@@ -264,6 +265,12 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   if(contextual?.record){
    const r=contextual.record;emit(makeRecord(r.id,r.text,'player','agreement',r.refs),[talk.id]);
    obligationUpdates.set(talk.id,contextual.items);milestones.push('dialogue agreement');
+  }
+  if(contextual?.outcome){
+   const refs=contextual.record?[contextual.record.id]:['turn-'+seq+'-reply',...contextual.emotionRefs];
+   const r=applyEmotionalOutcome(m,w,talk,contextual.outcome,seq,refs);
+   emit(makeRecord(r.id,r.text,'hidden','emotion',r.refs),[talk.id]);
+   milestones.push('NPC emotional memory');
   }
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw'&&!talk.psychology)talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);

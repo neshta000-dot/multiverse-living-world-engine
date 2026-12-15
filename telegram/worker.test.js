@@ -1354,7 +1354,7 @@ test('Clean story narration combines verified dialogue and environmental facts w
  const reply=sceneFacts(s,talk).find(r=>r.id.endsWith('-reply'));
  assert.ok(reply);assert.match(talk.scene,/— Здравствуй\. Чем могу помочь\?/);
  assert.equal((talk.scene.match(/— Здравствуй\. Чем могу помочь\?/g)||[]).length,1);
- assert.match(talk.scene,/Произносит реплику разговорным тоном/);
+ assert.match(talk.scene,/отвечает обычным тоном/);
  assert.doesNotMatch(talk.scene,/SECRET RAW|ИИ:|ИИ-черновик|Попыток генерации/);
  assert.equal(talk.state.simulation.turn,1);assert.equal(JSON.stringify(s),before);
  const r=await sandboxAITurn(talk.state,{kind:'observe'},ai,{clean:true});
@@ -1828,4 +1828,88 @@ test('Contextual AI dialogue stays inside engine decisions and initiative cannot
  assert.equal(blocked.state.simulation.minute,6);assert.equal(blocked.state.simulation.pending,'choice');
  assert.ok(!records(blocked.state.memory).some(r=>r.kind==='initiative'));
  assert.deepEqual(simulateTurn(blocked.state,{kind:'wait',minutes:1}).state,blocked.state);
+});
+
+test('Long-term NPC emotions: individual verified trust, daily anti-farming, archive, grievance and slow reconciliation',async()=>{
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const {emotionalHistory}=await import('./emotional-memory.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const s=diagnosticFixture();s.story_id='synthetic-server-save';s.simulation.events=[];
+ Object.assign(s.simulation.npcs[0],{name:'Мира',temperament:'outgoing'});
+ Object.assign(s.simulation.npcs[1],{name:'Тар',location:'a',temperament:'outgoing'});
+ const original=JSON.stringify(s);
+ let state=s,last='';
+ const say=(words,id='n1',options={})=>{
+  const result=simulateTurn(state,{kind:'talk',npc:id,words},{npcVariant:0,...options});
+  last=sceneFacts(state,result).map(r=>r.text).join('\n');state=result.state;return last;
+ };
+ const wait=minutes=>{state=simulateTurn(state,{kind:'wait',minutes}).state};
+ const n=()=>state.simulation.npcs[0],h=()=>emotionalHistory(state.memory,n());
+ const keep=()=>{say('Обещаю поговорить позже');say('Продолжим разговор')};
+ keep();assert.equal(n().relations.trust,5);assert.equal(h().positiveDays.size,1);
+ keep();assert.equal(n().relations.trust,5);assert.equal(h().history.at(-1).outcome,'fulfilled_unrewarded');
+ wait(1440);keep();assert.equal(n().relations.trust,10);
+ wait(1440);keep();assert.equal(n().relations.trust,15);
+ wait(1440);keep();assert.equal(n().relations.trust,20);assert.equal(n().relations.attachment,2);
+ assert.equal(state.simulation.npcs[1].relations.trust??0,0);
+ say('Обещаю поговорить позже');say('Не буду выполнять обещание');
+ assert.equal(n().relations.trust,8);assert.equal(n().relations.attachment,0);assert.ok(h().grievance);
+ const broken=h().grievance.id;assert.equal(h().history.at(-1).outcome,'broken');
+ const beforeDuplicate=n().relations.trust;
+ say('Не буду выполнять обещание');assert.equal(n().relations.trust,beforeDuplicate);
+ state.memory.archive.push({summary:'архив',records:state.memory.recent.splice(0),}); // hidden records remain in separate canonical layer
+ // The private archive may also hold hidden records in older/compacted snapshots.
+ state.memory.archive.push({summary:'частный архив',records:state.memory.hidden_records.splice(0)});
+ assert.equal(h().grievance.id,broken);
+ assert.match(say('Ты мне доверяешь?'),/нарушенное обещание/);
+ assert.doesNotMatch(say('Ты мне доверяешь?','n2'),/нарушенное обещание/);
+ say('Прости за нарушенное обещание');assert.equal(n().relations.trust,8);assert.ok(h().apology);
+ assert.match(say('Давай помиримся'),/пока не готов/);assert.ok(h().grievance);
+ keep();assert.equal(n().relations.trust,8);assert.equal(h().repairDays.size,0);
+ wait(1440);keep();assert.equal(h().repairDays.size,1);
+ assert.match(say('Давай помиримся'),/пока не готов/);
+ wait(1440);keep();assert.equal(h().repairDays.size,2);
+ assert.match(say('Давай помиримся'),/оставим этот конфликт/);assert.equal(h().grievance,null);
+ const after=n().relations.trust;
+ say('Давай помиримся');assert.equal(n().relations.trust,after);
+ const visible=publicMemory(state.memory);assert.ok(!records(visible).some(r=>r.kind==='emotion'));assert.deepEqual(visible.npc_memory,{});
+ assert.ok(records(state.memory).filter(r=>r.kind==='emotion').every(r=>r.refs.every(id=>records(state.memory).some(x=>x.id===id))));
+ assert.equal(JSON.stringify(simulateTurn(state,{kind:'menu'}).state),JSON.stringify(state));
+ say('Давай встретимся здесь через пять минут');wait(11);assert.equal(n().relations.trust,after);assert.equal(h().grievance,null);
+ assert.equal(JSON.stringify(s),original);
+});
+
+test('Emotional NPC Telegram path saves consequences and rollback; clean scenes avoid technical duplicate, private records never leave for AI',async()=>{
+ const DB=d1(),log=[];let seq=1900;const calls=[];
+ const AI={run:async(_m,o)=>{
+  const data=JSON.parse(o.messages[1].content);calls.push(data);
+  if(data.candidates)return {response:{candidate:data.candidates.find(c=>c.action===data.preferred)?.id??data.candidates[0].id}};
+  return {response:{variants:[]}};
+ }};
+ const run=u=>onGameUpdate({DB,AI},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>{const id=++seq;return run({update_id:id,callback_query:{id:'e'+id,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const row=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1').get(),snap=()=>JSON.parse(row().current);
+ const real=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['REAL PROFILE',...Array(7).fill(null)],memory:newMemory()})));
+  const original=real();
+  await msg('/sandbox');await click(button('sandbox_start:'));await msg('/sandbox');await click(button('sandbox_ai_offer:'));await click(button('sandbox_ai_enter:'));
+  const name=snap().state.simulation.npcs[0].name,say=text=>msg('Говорю '+name+': '+text),trust=()=>snap().state.simulation.npcs[0].relations.trust;
+  await say('Обещаю поговорить позже');assert.match(last().text,/Буду помнить/);assert.doesNotMatch(last().text,/услышано обещание игрока|Произносит реплику/);
+  await say('Продолжим разговор');assert.match(last().text,/Слово сдержано/);assert.doesNotMatch(last().text,/обещание продолжить разговор выполнено/);assert.equal(trust(),5);
+  await say('Обещаю поговорить позже');const before=snap();
+  await say('Не буду выполнять обещание');assert.equal(trust(),-7);assert.match(last().text,/нельзя рассчитывать/);
+  await say('Ты мне доверяешь?');assert.match(last().text,/нарушенное обещание/);
+  await say('Прости за нарушенное обещание');assert.equal(trust(),-7);
+  assert.ok(records(snap().state.memory).some(r=>r.kind==='emotion'&&r.visibility==='hidden'));
+  assert.doesNotMatch(JSON.stringify(calls),/REAL PROFILE|kind":"emotion"|feeling-broken|извинение услышано; конфликт|known_record_ids|mlw-dialogue:/i);
+  // Restore the last turn, then verify the actual remembered state and unchanged profile.
+  await msg('/sandbox');await click(button('sandbox_restore_offer:'));await click(button('sandbox_restore:'));
+  assert.equal(trust(),-7);
+  assert.ok(!records(snap().state.memory).some(r=>r.kind==='emotion'&&r.id.endsWith('-apology')));
+  assert.equal(before.state.simulation.npcs[0].relations.trust,5);assert.deepEqual(real(),original);
+ }finally{DB.sql.close()}
 });

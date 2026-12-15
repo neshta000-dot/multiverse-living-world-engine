@@ -14,6 +14,16 @@ function joinDialogue(reply,cue){
   if(x.startsWith(cleanName+' произносит реплику '))return capitalize(x.slice(cleanName.length+1));
   return x;
  }).join('. ');
+ // Turn the canonical listening + audible response into one naturally
+ // introduced utterance. Preserve gestures and tones without restating listening.
+ if(lines[0]?.startsWith('— ')&&first.endsWith('слушает обращение.')){
+  const tone=/Произносит реплику (разговорным тоном|сдержанным тоном|ровным тоном)\.$/u.exec(normalized);
+  if(tone){
+   const gesture=normalized.slice(0,tone.index).trim();
+   const manner={'разговорным тоном':'обычным тоном','сдержанным тоном':'сдержанно','ровным тоном':'ровно'}[tone[1]];
+   return [gesture?cleanName+' '+gesture.charAt(0).toLowerCase()+gesture.slice(1)+' Затем отвечает '+manner+':':cleanName+' отвечает '+manner+':',...lines].join('\n');
+  }
+ }
  return [first+' '+normalized,...lines].join('\n');
 }
 const darkness='В темноте различать детали окружения труднее.';
@@ -25,6 +35,17 @@ function appendFacts(lines,facts,wording,select=(r,text)=>text){
  for(let i=0;i<facts.length;i++){
   const r=facts[i],text=select(r,wording?.[i]??r.text),next=facts[i+1];
   if(text===null)continue;
+  // Redundant agreement summaries are kept in canonical memory and
+  // diagnostic views. Hide them in the clean scene only when the exact
+  // corresponding spoken confirmation conveys the same outcome.
+  if(r.kind==='agreement'){
+   const prior=facts.slice(0,i).find(p=>p.kind==='dialogue'&&p.id.endsWith('-reply')&&r.refs.includes(p.id));
+   if(prior&&(r.text.includes(': услышано обещание игрока продолжить разговор позже.')&&prior.text.endsWith('— Хорошо. Буду помнить об этом.')||
+     r.text.includes(': обещание продолжить разговор выполнено.')&&prior.text.endsWith('— Слово сдержано. Продолжим.')||
+     r.text.includes(': встреча отменена по обращению игрока.')&&prior.text.endsWith('— Понял. Тогда отменяем встречу.')||
+     /^Встреча с .+ состоялась\.$/u.test(r.text)&&prior.text.endsWith('— Хорошо, мы встретились. О чём поговорим?')||
+     /: согласована встреча — (День \d+ \d\d:\d\d)\.$/u.exec(r.text)?.[1]&&prior.text.endsWith('— Договорились. Встретимся здесь: '+/: согласована встреча — (День \d+ \d\d:\d\d)\.$/u.exec(r.text)[1]+'.')))continue;
+  }
   if(environment(r)){env.push(text);continue}
   flush();
   if(r.kind==='dialogue'&&r.id.endsWith('-reply')&&next?.kind==='perception'&&next.id.endsWith('-nonverbal')&&next.refs.includes(r.id)){

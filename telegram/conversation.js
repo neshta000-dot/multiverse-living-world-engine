@@ -1,6 +1,7 @@
 // Synthetic-only dialogue commitments. Canonical records are append-only;
 // private obligation metadata points to records and survives snapshots.
 import {npcContext} from './memory.js';
+import {emotionalReply} from './emotional-memory.js';
 export const conversationEnabled=s=>s?.story_id==='synthetic-server-save'&&s?.consentAt==='synthetic'&&s?.confirmed===true&&s?.storyStatus==='active';
 const prefix='mlw-dialogue:';
 export function conversationIntent(words){
@@ -15,6 +16,10 @@ export function conversationIntent(words){
  if(x==='обещаю поговорить позже'||x==='обещаю продолжить разговор позже')return {kind:'promise'};
  if(x==='продолжим разговор'||x==='давай продолжим разговор')return {kind:'continue'};
  if(x==='а подробнее'||x==='что ты имеешь в виду'||x==='о чем мы говорили')return {kind:'followup'};
+ if(x==='не буду выполнять обещание'||x==='нарушаю обещание'||x==='отказываюсь от обещания')return {kind:'break_promise'};
+ if(x==='прости за нарушенное обещание'||x==='извиняюсь за нарушенное обещание')return {kind:'apology'};
+ if(x==='давай помиримся'||x==='можем помириться')return {kind:'reconcile'};
+ if(x==='ты мне доверяешь'||x==='как ты ко мне относишься')return {kind:'trust'};
  if(x==='о чем мы договорились'||x==='что я обещал'||x==='что я обещала')return {kind:'recall'};
  return null;
 }
@@ -38,7 +43,7 @@ export function conversationResponse(memory,w,npc,choice,preferred,words,seq,for
  if(!intent||choice!=='respond')return null;
  const items=openCommitments(memory,npc),meeting=items.find(a=>a.kind==='meeting'),promise=items.find(a=>a.kind==='promise');
  const id='turn-'+seq+'-agreement',reply='turn-'+seq+'-reply';
- const result=(line,record=null,updated=items)=>({line:'— '+line,record,items:updated});
+ const result=(line,record=null,updated=items,outcome=null,emotionRefs=[])=>({line:'— '+line,record,items:updated,outcome,emotionRefs});
  const event=(text,refs=[])=>({id,text,refs:[reply,...refs]});
  const add=(kind,due)=>({id,kind,created:w.minute,due,location:w.location});
  switch(intent.kind){
@@ -55,7 +60,7 @@ export function conversationResponse(memory,w,npc,choice,preferred,words,seq,for
    if(w.minute>meeting.due+5)return result('Срок нашей встречи уже прошёл.');
    if(w.location!==meeting.location)return result('Мы договаривались встретиться в другом месте.');
    if(w.minute<meeting.due)return result('Ты рано. Мы договорились на '+formatTime(meeting.due)+'.');
-   return result('Хорошо, мы встретились. О чём поговорим?',event('Встреча с '+name(npc)+' состоялась.',[meeting.id]),items.filter(a=>a!==meeting));
+   return result('Хорошо, мы встретились. О чём поговорим?',event('Встреча с '+name(npc)+' состоялась.',[meeting.id]),items.filter(a=>a!==meeting),'fulfilled');
   case 'meeting_cancel':
    if(!meeting||w.minute>meeting.due+5)return result('Действующей встречи уже нет.');
    return result('Понял. Тогда отменяем встречу.',event(name(npc)+': встреча отменена по обращению игрока.',[meeting.id]),items.filter(a=>a!==meeting));
@@ -65,9 +70,18 @@ export function conversationResponse(memory,w,npc,choice,preferred,words,seq,for
    return result('Хорошо. Буду помнить об этом.',event(name(npc)+': услышано обещание игрока продолжить разговор позже.'),[...items,a]);
   }
   case 'continue':
-   if(promise&&w.minute>promise.created)return result('Слово сдержано. Продолжим.',event(name(npc)+': обещание продолжить разговор выполнено.',[promise.id]),items.filter(a=>a!==promise));
+   if(promise&&w.minute>promise.created)return result('Слово сдержано. Продолжим.',event(name(npc)+': обещание продолжить разговор выполнено.',[promise.id]),items.filter(a=>a!==promise),'fulfilled');
    if(npcContext(memory,npc.id).some(r=>r.kind==='dialogue'&&r.id.endsWith('-reply')&&r.text.includes('слушает обращение.')))return result('Помню наш предыдущий разговор. Что хочешь уточнить?');
    return result('Давай поговорим. С чего начнём?');
+  case 'break_promise':
+   if(!promise)return result('Сейчас у нас нет такого обещания.');
+   return result('Жаль. Теперь на твоё обещание нельзя рассчитывать.',event(name(npc)+': игрок явно отказался от данного обещания.',[promise.id]),items.filter(a=>a!==promise),'broken');
+  case 'apology':
+  case 'reconcile':
+  case 'trust':{
+   const r=emotionalReply(memory,npc,intent.kind);
+   return result(r.line,null,items,r.outcome??null,r.refs??[]);
+  }
   case 'followup':{
    const prior=npcContext(memory,npc.id).filter(r=>r.kind==='dialogue'&&r.id.endsWith('-reply')&&r.text.includes('слушает обращение.')).sort((a,b)=>Number(b.id.split('-')[1])-Number(a.id.split('-')[1]))[0];
    if(!prior)return result('Уточни, о чём хочешь поговорить.');
