@@ -4,10 +4,10 @@ import {sequenceStep} from './intent.js';
 import {simulateTurn} from './simulation.js';
 import {sandboxAITurn,storyPhraseOptions} from './sandbox-ai.js';
 import {sceneFacts} from './narrative.js';
-import {renderContinuousScene} from './story-render.js';
+import {renderContextScene} from './story-render.js';
 import {markCheckpoint} from './memory.js';
 const within=s=>s?.story_id==='synthetic-server-save'&&s.consentAt==='synthetic'&&s.confirmed===true&&s.storyStatus==='active';
-export async function runTextSequence(initial,steps,{useAI=false,ai=null,stillActive=async()=>true}={}){
+export async function runTextSequence(initial,steps,{useAI=false,ai=null,stillActive=async()=>true,context=null}={}){
  if(!within(initial)||!Array.isArray(steps)||steps.length<2||steps.length>3||steps.some(s=>typeof s!=='string')||steps.join(' ').length>700)throw Error('Invalid synthetic sequence');
  let state=initial,view=simulateTurn(initial,{kind:'menu'}).view,reason='',completed=0;
  const initialView=view,frames=[];
@@ -32,6 +32,6 @@ export async function runTextSequence(initial,steps,{useAI=false,ai=null,stillAc
   }
  }
  if(!completed)return {changed:false,state:initial,view,checkpointDue:[],scene:reason};
- const scene=renderContinuousScene(initialView,frames,{requested:steps.length,reason});
- return {changed:true,state,view,checkpointDue:[],scene};
+ const rendered=renderContextScene(initialView,frames,{requested:steps.length,reason,context});
+ return {changed:true,state,view,checkpointDue:[],scene:rendered.scene,narration:rendered.context};
 }

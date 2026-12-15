@@ -1131,7 +1131,7 @@ test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempote
   assert.doesNotMatch(last().text,/Сейчас тёмное время суток|Литературный ИИ-черновик|Попыток генерации|ИИ: проверенные|Причина:/);
   assert.equal((last().text.match(/На равнине ясно\./g)||[]).length,1);
   await run(cleanUpdate);assert.equal(calls.length,cleanCalls);assert.deepEqual(snap(),cleanSave);
-  mode='error';await msg('/test_story осматриваюсь');assert.match(last().text,/В темноте/);assert.doesNotMatch(last().text,/квоты|резервное повествование|Причина:/i);
+  mode='error';await msg('/test_story осматриваюсь');assert.match(last().text,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(last().text,/В темноте|Температура воздуха|На равнине ясно/);assert.doesNotMatch(last().text,/квоты|резервное повествование|Причина:/i);
   assert.doesNotMatch(JSON.stringify(calls),/SECRET RAW|REAL PLAYER|telegram_id|consentAt|synthetic-server-save/);
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').get(),real);
  }finally{DB.sql.close()}
@@ -1621,4 +1621,82 @@ test('Continuous narrative keeps repeated genuine events, changed conditions, ex
  assert.equal((scene.match(/Слышен шум дождя\./g)||[]).length,2);
  assert.ok(scene.endsWith('Какое решение принимаешь?'));assert.match(scene,/• Ждать[\s\S]*• Вернуться/);
  assert.doesNotMatch(scene,/Что делаешь дальше\?/);
+});
+
+test('Contextual narration across turns reports actual dawn, weather and new local perceptions without repeating prior descriptions',async()=>{
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const {renderContextScene,validNarrationContext}=await import('./story-render.js');
+ const {storyPhraseOptions}=await import('./sandbox-ai.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const {runTextSequence}=await import('./sequence.js');
+ let s={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const original=s,firstState=JSON.stringify(s);
+ let context=null;
+ const act=input=>{
+  const result=simulateTurn(s,input);
+  const facts=sceneFacts(s,result);
+  const rendered=renderContextScene(simulateTurn(s,{kind:'menu'}).view,[{before:s,result,facts,wording:facts.map(r=>storyPhraseOptions(r)[0]),input}],{context,sequence:false});
+  assert.ok(validNarrationContext(rendered.context,result.state));
+  s=result.state;context=rendered.context;return rendered.scene;
+ };
+ const first=act({kind:'observe'});assert.match(first,/Температура воздуха — 16 °C/);assert.match(first,/В темноте/);assert.match(first,/На равнине ясно/);
+ assert.equal(JSON.stringify(original),firstState);
+ const again=act({kind:'wait',minutes:5});assert.match(again,/Проходит 5 минут/);assert.doesNotMatch(again,/Температура воздуха|темно|На равнине ясно/gi);
+ const repeat=act({kind:'observe'});assert.match(repeat,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(repeat,/Температура воздуха|темно|На равнине ясно/gi);
+ const dawn=act({kind:'wait',minutes:360});assert.match(dawn,/Рассвело\. Температура воздуха — 20 °C\. Погода изменилась: Дождь\./);assert.match(dawn,/Проходит 6 часов/);
+ const rain=act({kind:'observe'});assert.match(rain,/При дневном свете различимы постройки поселения\. Слышен шум дождя/);assert.doesNotMatch(rain,/Рассвело|Температура воздуха|Погода изменилась/);
+ const seq=await runTextSequence(s,['осматриваюсь','жду пять минут'],{context});
+ assert.match(seq.scene,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(seq.scene,/Температура воздуха|Слышен шум дождя/);
+ assert.ok(validNarrationContext(seq.narration,seq.state));assert.ok(!validNarrationContext(seq.narration,s));
+ assert.ok(!validNarrationContext(context,{...s,story_id:'real-story'}));
+ assert.ok(!validNarrationContext({...context,perception:'x'.repeat(2001)},s));
+ // A departure resets local description, including previously known darkness.
+ s=original;context=null;act({kind:'observe'});
+ const journey=act({kind:'move',destination:'port'});
+ assert.match(journey,/Город Вейран → Поселение Эльвар/);
+ assert.match(journey,/Ты добираешься до места назначения: Поселение Эльвар/);
+ assert.match(journey,/Температура воздуха/);assert.match(journey,/В темноте/);
+ assert.equal(context.location,'port');assert.equal(context.observed,false);
+ const newSite=act({kind:'observe'});assert.doesNotMatch(newSite,/Ты снова осматриваешь/);
+ assert.equal(context.observed,true);
+ // A stale context cannot suppress descriptions after a different snapshot.
+ const staleResult=simulateTurn(original,{kind:'observe'}),staleFacts=sceneFacts(original,staleResult);
+ const fresh=renderContextScene(simulateTurn(original,{kind:'menu'}).view,[{before:original,result:staleResult,facts:staleFacts,input:{kind:'observe'}}],{context,sequence:false});
+ assert.match(fresh.scene,/Температура воздуха/);
+
+});
+
+test('Narrative context is revision-bound, survives D1 reads and rollback, resets on diagnostic turns and never touches real player',async()=>{
+ const DB=d1(),log=[];let seq=1200;
+ const env={DB};
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const update=text=>({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const msg=text=>run(update(text));
+ const click=data=>{const id=++seq;return run({update_id:id,callback_query:{id:'n'+id,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const row=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1').get(),snap=()=>JSON.parse(row().current);
+ const real=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['REAL PROFILE',...Array(7).fill(null)],memory:newMemory()})));
+  const original=real();
+  await msg('/sandbox');await click(button('sandbox_start:'));assert.equal(snap().narration,undefined);
+  await msg('/sandbox');await click(button('sandbox_text_enter:'));
+  const first=update('Осматриваюсь');await run(first);const observed=snap(),initialRow=row();
+  assert.equal(observed.narration.turn,1);assert.equal(observed.narration.observed,true);assert.match(last().text,/Температура воздуха/);
+  await run(first);assert.deepEqual(row(),initialRow);assert.ok(last().text.includes(observed.response));
+  await msg('Где я?');assert.deepEqual(row(),initialRow);
+  await msg('Неизвестное действие');assert.deepEqual(row(),initialRow);
+  await msg('Жду пять минут');const waited=snap();assert.equal(waited.narration.turn,2);assert.match(last().text,/Проходит 5 минут/);assert.doesNotMatch(last().text,/Температура воздуха|В темноте|На равнине ясно/);
+  // A new server object and a different input mode still read the same snapshot.
+  await msg('/menu');await msg('/sandbox');await click(button('sandbox_text_enter:'));
+  await msg('Осматриваюсь, затем жду пять минут');const chain=snap();assert.equal(chain.narration.turn,4);assert.match(last().text,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(last().text,/Температура воздуха|В темноте|На равнине ясно/);
+  await msg('/sandbox');await click(button('sandbox_restore_offer:'));await click(button('sandbox_restore:'));
+  assert.deepEqual(snap().narration,waited.narration);assert.deepEqual(snap().state,waited.state);
+  await msg('/sandbox');await click(button('sandbox_text_enter:'));await msg('Осматриваюсь');assert.match(last().text,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(last().text,/Температура воздуха/);
+  await msg('/menu');await msg('/test осматриваюсь');assert.equal(snap().narration,undefined);
+  await msg('/sandbox');await click(button('sandbox_text_enter:'));await msg('Осматриваюсь');assert.match(last().text,/Температура воздуха/);
+  assert.doesNotMatch(JSON.stringify(snap().narration),/REAL PROFILE|Исходные слова/);assert.deepEqual(real(),original);
+ }finally{DB.sql.close()}
 });

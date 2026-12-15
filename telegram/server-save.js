@@ -3,7 +3,7 @@
 // commits the next state + delivery receipt. Sandbox writes only read the player table for authorization.
 import {simulateTurn,gameTime} from './simulation.js';
 import {renderScene,sceneFacts} from './narrative.js';
-import {renderCleanScene} from './story-render.js';
+import {renderContextScene,validNarrationContext} from './story-render.js';
 import {sandboxAITurn,storyPhraseOptions} from './sandbox-ai.js';
 import {runTextSequence} from './sequence.js';
 import {records,markCheckpoint} from './memory.js';
@@ -24,10 +24,11 @@ function validate(s){
  ensure(new Set(all.map(r=>r.id+'@'+r.version)).size===all.length&&all.every(r=>r.refs.every(id=>all.some(x=>x.id===id)))&&Object.values(m.npc_memory).every(n=>n.known_record_ids.every(id=>all.some(x=>x.id===id))));
  ensure(m.last_checkpoint_turn<=w.turn&&m.checkpoints.every(c=>c.complete===true&&c.turn<=w.turn));
 }
-async function pack(id,revision,request,state,response){
+async function pack(id,revision,request,state,response,narration=null){
  ensure(idOk(id)&&int(revision)&&int(request,-1)&&typeof response==='string'&&response.length<=4000);
  validate(state);
- const payload=JSON.stringify({format:'mlw-synthetic-server-v1',revision,request,state,response});
+ ensure(narration===null||validNarrationContext(narration,state),'Invalid narration context');
+ const payload=JSON.stringify({format:'mlw-synthetic-server-v1',revision,request,state,response,...(narration?{narration}:{})});
  ensure(enc.encode(payload).length<=MAX,'Snapshot size limit');
  return {payload,checksum:await digest(id,payload)};
 }
@@ -35,7 +36,7 @@ async function unpack(id,payload,checksum){
  ensure(typeof payload==='string'&&enc.encode(payload).length<=MAX&&await digest(id,payload)===checksum,'Snapshot checksum mismatch');
  const x=JSON.parse(payload);
  ensure(x.format==='mlw-synthetic-server-v1'&&int(x.revision)&&int(x.request,-1)&&typeof x.response==='string'&&x.response.length<=4000);
- validate(x.state);return x;
+ validate(x.state);ensure(x.narration===undefined||validNarrationContext(x.narration,x.state),'Invalid narration context');return x;
 }
 export function serverSave(db,{owner=null}={}){
  const TABLE=owner?SANDBOX_TABLE:'mlw_save_diagnostics_v1';
@@ -93,16 +94,24 @@ export function serverSave(db,{owner=null}={}){
     // An already in-flight call cannot be cancelled here; later calls are blocked.
     if(useAI&&typeof ai?.run==='function'){const provider=ai;ai={run:async(...args)=>{if(!await modeStillActive())throw Error('AI text mode closed');return provider.run(...args)}};}
    }
-   const result=input.kind==='sequence'?(owner&&modeRequest!==null?await runTextSequence(old.state,input.steps,{useAI,ai,stillActive:modeStillActive}):null):owner&&useAI?await sandboxAITurn(old.state,input,ai,{literary,clean}):simulateTurn(old.state,input,{npcVariant:0});
+   const result=input.kind==='sequence'?(owner&&modeRequest!==null?await runTextSequence(old.state,input.steps,{useAI,ai,stillActive:modeStillActive,context:old.narration}):null):owner&&useAI?await sandboxAITurn(old.state,input,ai,{literary,clean}):simulateTurn(old.state,input,{npcVariant:0});
    ensure(result,'Sequences require an explicit synthetic text mode');
    if(result.cancelled)return {status:'conflict'};
    if(!result.changed)return {status:'unchanged',revision:r.revision,response:result.scene};
    // Mark a checkpoint only in the exact payload whose atomic write contains the full state.
    if(result.checkpointDue.length)result.state.memory=markCheckpoint(result.state.memory,result.checkpointDue);
-   const facts=owner&&clean&&!useAI?sceneFacts(old.state,result):null;
-   const scene=owner?(result.scene??(facts?renderCleanScene(old.state,result,facts,facts.map(r=>storyPhraseOptions(r)[0])):renderScene(old.state,result))):'';
+   let narration=null,scene='';
+   if(owner){
+    if(input.kind==='sequence'){scene=result.scene;narration=result.narration}
+    else if(clean){
+     const facts=sceneFacts(old.state,result);
+     const frame={before:old.state,result,facts,wording:result.sceneWording??facts.map(r=>storyPhraseOptions(r)[0]),input};
+     const rendered=renderContextScene(simulateTurn(old.state,{kind:'menu'}).view,[frame],{context:old.narration,sequence:false});
+     scene=rendered.scene;narration=rendered.context;
+    }else scene=result.scene??renderScene(old.state,result);
+   }
    const response=owner?(scene.length<=3600?scene:Array.from(scene).slice(0,1500).join('')+'…\n\n'+(input.kind==='sequence'?(result.view.decision?(result.view.decision.text+'\n'+result.view.decision.options.map(o=>'• '+o.text).join('\n')).slice(0,1500)+'\nКакое решение принимаешь?':'Что делаешь дальше?')+'\n\n':'')+'Открой /sandbox для текущего состояния и решения.'):'Ход '+result.state.simulation.turn+' · '+result.view.time;
-   const p=await pack(id,r.revision+1,request,result.state,response);
+   const p=await pack(id,r.revision+1,request,result.state,response,scene.length<=3600?narration:null);
    const modeGuard=modeRequest===null?'':' AND EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND enabled=? AND request=?)';
    const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,previous=current,previous_checksum=checksum,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=?'+guard+modeGuard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,...auth,...(modeRequest===null?[]:[id,modeType,modeRequest])).run();
    return changed.meta.changes===1?{status:'committed',revision:r.revision+1,response}:{status:'conflict'};
@@ -114,7 +123,7 @@ export function serverSave(db,{owner=null}={}){
    const previous=await unpack(id,r.previous,r.previous_checksum);
    ensure(previous.revision<r.revision&&previous.request<r.last_request,'Invalid backup metadata');
    // Restore as a NEW revision; never reset the delivery high-water mark.
-   const p=await pack(id,r.revision+1,request,previous.state,'Восстановлен предыдущий проверенный снимок.');
+   const p=await pack(id,r.revision+1,request,previous.state,'Восстановлен предыдущий проверенный снимок.',previous.narration??null);
    const modeFence=owner?' AND NOT EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND request>?)':'';
    const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=? AND previous_checksum=?'+guard+modeFence).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,r.previous_checksum,...auth,...(owner?[id,request]:[])).run();
    return changed.meta.changes===1?{status:'restored',revision:r.revision+1}:{status:'conflict'};

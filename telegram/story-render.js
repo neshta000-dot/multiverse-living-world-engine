@@ -53,22 +53,52 @@ export function renderCleanScene(before,result,facts,wording){
 // A single narrative for one explicit bounded request, never a new game turn.
 // Keep distinct canonical events even if their words match. Suppress only
 // unchanged local environmental observations, never dialogue or choices.
-const minuteWord=n=>n%100>=11&&n%100<=14?'минут':n%10===1?'минута':n%10>=2&&n%10<=4?'минуты':'минут';
-export function renderContinuousScene(initialView,frames,{requested=frames.length,reason=''}={}){
+const quantity=(n,one,few,many)=>n+' '+(n%100>=11&&n%100<=14?many:n%10===1?one:n%10>=2&&n%10<=4?few:many);
+const elapsedText=n=>[n>=60?quantity(Math.floor(n/60),'час','часа','часов'):'',n%60?quantity(n%60,'минута','минуты','минут'):''].filter(Boolean).join(' ');
+
+// Presentation memory is bounded, separate from canonical world/memory, and
+// anchored to exactly one synthetic snapshot. No generated prose or user text.
+export function validNarrationContext(c,state){
+ const w=state?.simulation;
+ return !!c&&!!w&&state.story_id==='synthetic-server-save'&&state.consentAt==='synthetic'&&state.confirmed===true&&state.storyStatus==='active'&&
+  c.version===1&&c.turn===w?.turn&&c.minute===w?.minute&&c.location===w?.location&&
+  typeof c.observed==='boolean'&&[c.nature,c.perception].every(v=>v===null||typeof v==='string'&&v.length<=2000)&&
+  Object.keys(c).length===7;
+}
+const natureKey=g=>JSON.stringify([g?.weather?.name,g?.terrain]);
+const sensoryKey=g=>JSON.stringify([g?.calendar?.daylight,g?.weather?.name,g?.terrain]);
+export function renderContextScene(initialView,frames,{requested=frames.length,reason='',context=null,sequence=true}={}){
+
  if(!frames.length)throw Error('Empty continuous scene');
  const end=frames.at(-1).result.view;
  const place=initialView.location===end.location?end.location:initialView.location+' → '+end.location;
  const time=initialView.time===end.time?end.time:initialView.time+' → '+end.time;
- const lines=[place+' · '+time];
- let lastLocation,lastAtmosphere=[],localSignature,lastNature,lastPerception,lastObservationLocation;
+ const lines=[sequence||initialView.location!==end.location?place+' · '+time:end.location+' · '+end.time];
+ const prior=validNarrationContext(context,frames[0].before)?context:null;
+ let lastLocation=prior?.location,lastAtmosphere=prior?sceneAtmosphere(initialView):[],
+  lastGeo=prior?initialView.geography:null,lastNature=prior?.nature??undefined,lastPerception=prior?.perception??undefined,
+  lastObservationLocation=prior?.observed?prior.location:undefined;
+
  for(const {before,result,facts,wording,input} of frames){
   const location=result.state.simulation.location,g=result.view.geography;
   const same=location===lastLocation;
-  const signature=JSON.stringify([g?.calendar?.daylight,g?.weather?.name,g?.terrain]);
-  if(!same||signature!==localSignature){lastNature=undefined;lastPerception=undefined}
+  const knownTerrain=lastNature!==undefined;
+  const changedWeather=same&&lastGeo?.weather?.name&&g?.weather?.name&&lastGeo.weather.name!==g.weather.name;
+  if(!same||natureKey(g)!==natureKey(lastGeo))lastNature=undefined;
+  if(!same||sensoryKey(g)!==sensoryKey(lastGeo))lastPerception=undefined;
   if(!same)lastObservationLocation=undefined;
   const atmosphere=sceneAtmosphere(result.view);
-  const freshAtmosphere=atmosphere.filter(s=>(!same||!lastAtmosphere.includes(s))&&!(facts.some(darkCue)&&s==='Сейчас тёмное время суток.')).map(atmosphereText);
+  const freshAtmosphere=atmosphere.filter(s=>(!same||!lastAtmosphere.includes(s))&&!(facts.some(darkCue)&&s==='Сейчас тёмное время суток.')).map(s=>{
+   if(same&&lastGeo?.calendar?.daylight===false&&s==='Сейчас светлое время суток.')return 'Рассвело.';
+   if(same&&lastGeo?.calendar?.daylight===true&&s==='Сейчас тёмное время суток.')return 'Стемнело.';
+   return atmosphereText(s);
+  });
+  if(changedWeather&&!facts.some(r=>r.kind==='world'&&r.id.endsWith('-nature'))){
+   freshAtmosphere.push('Погода изменилась: '+g.weather.name+'.');
+   lastNature='Погода: '+g.weather.name+'. Местность: '+g.terrain+'.';
+   // Only weather was narrated, not new terrain. It is unchanged at this site.
+   if(!knownTerrain||lastGeo?.terrain!==g.terrain)lastNature=undefined;
+  }
   // For arrivals, place local conditions after the confirmed arrival, not
   // before the route event. For stationary actions use the current conditions.
   if(freshAtmosphere.length&&same)lines.push(freshAtmosphere.join(' '));
@@ -84,10 +114,12 @@ export function renderContinuousScene(initialView,frames,{requested=frames.lengt
     lastPerception=r.text;
     // A preceding wait may already have described the same darkness. Keep
     // any additional sensory sentences from the new observation.
+    if(same&&lastGeo?.calendar?.daylight===true&&g?.calendar?.daylight===false&&text.startsWith(darkness))return 'Стемнело, различать детали окружения труднее.'+text.slice(darkness.length);
     if(same&&lastAtmosphere.includes('Сейчас тёмное время суток.')&&g?.calendar?.daylight===false&&darkCue(r)&&text.startsWith(darkness)){
      return text.slice(darkness.length).trim()||null;
     }
    }
+   if(r.kind==='location'&&r.id.endsWith('-move')&&r.text.startsWith('Прибытие: '))return 'Ты добираешься до места назначения: '+r.text.slice('Прибытие: '.length)+'.';
    if(r.kind==='location'&&r.id.endsWith('-observation')&&r.text==='Осмотр местности завершён.'){
     const repeated=lastObservationLocation===location;
     lastObservationLocation=location;
@@ -97,10 +129,15 @@ export function renderContinuousScene(initialView,frames,{requested=frames.lengt
   });
   if(freshAtmosphere.length&&!same&&before.simulation.location!==location)lines.push(freshAtmosphere.join(' '));
   const elapsed=result.state.simulation.minute-before.simulation.minute;
-  if(elapsed>0&&(input.kind==='wait'||lines.length===countBefore))lines.push('Проходит '+elapsed+' '+minuteWord(elapsed)+'.');
-  lastLocation=location;lastAtmosphere=atmosphere;localSignature=signature;
+  if(elapsed>0&&(input.kind==='wait'||lines.length===countBefore))lines.push('Проходит '+elapsedText(elapsed)+'.');
+  lastLocation=location;lastAtmosphere=atmosphere;lastGeo=g;
  }
  if(reason)lines.push('Обработано '+frames.length+' из '+requested+' действий. Остальные действия не выполнены. '+reason);
  appendPrompt(lines,end);
- return lines.join('\n\n');
+ const w=frames.at(-1).result.state.simulation;
+ const bounded=v=>typeof v==='string'&&v.length<=2000?v:null;
+ return {scene:lines.join('\n\n'),context:{version:1,turn:w.turn,minute:w.minute,location:w.location,nature:bounded(lastNature),perception:bounded(lastPerception),observed:lastObservationLocation===w.location}};
+}
+export function renderContinuousScene(initialView,frames,options){
+ return renderContextScene(initialView,frames,options).scene;
 }
