@@ -813,3 +813,46 @@ test('Telegram geography diagnostic is synthetic and never saves environmental s
   assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
  }finally{DB.sql.close()}
 });
+
+test('Authored dynamic storylines: voluntary jobs, missed opportunities, deterministic branches and delayed consequences',async()=>{
+ const {storylineFixture,storylineDiagnostics}=await import('./storyline-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ assert.ok(Object.values(storylineDiagnostics().checks).every(Boolean));
+ const s=storylineFixture(),before=JSON.stringify(s);
+ const invalid=storylineFixture();invalid.simulation.storylines.lines[0].gates=[{kind:'previous',line:'success',value:'completed'}];
+ assert.throws(()=>simulateTurn(invalid,{kind:'menu'}),/Invalid storyline/);
+ const fake=storylineFixture();fake.simulation.storylines.progress[0].phase='completed';
+ assert.throws(()=>simulateTurn(fake,{kind:'menu'}),/Invalid storyline/);
+ const forged=storylineFixture();forged.simulation.events.push({id:'story-supply-effect',due:20,text:'Story opportunity',kind:'world',visibility:'hidden',done:true,witnesses:[],storyline:{id:'supply',stage:'effect'}});
+ assert.throws(()=>simulateTurn(forged,{kind:'menu'}),/Invalid storyline/);
+ const opened=simulateTurn(s,{kind:'wait',minutes:2});
+ assert.throws(()=>simulateTurn(opened.state,{kind:'storyline',mode:'accept',id:'private'}),/Invalid storyline/);
+ assert.throws(()=>simulateTurn(opened.state,{kind:'storyline',mode:'accept',id:'remote'}),/Invalid storyline/);
+ const accepted=simulateTurn(opened.state,{kind:'storyline',mode:'accept',id:'supply'});
+ assert.throws(()=>simulateTurn(accepted.state,{kind:'storyline',mode:'accept',id:'supply'}),/Invalid storyline/);
+ const atDeadline=simulateTurn(accepted.state,{kind:'wait',minutes:4});
+ const late=simulateTurn(atDeadline.state,{kind:'economy',mode:'work',id:'work'});
+ assert.equal(late.state.simulation.minute,12);
+ assert.equal(late.state.simulation.storylines.progress[0].phase,'npc');
+ assert.equal(JSON.stringify(s),before);
+});
+test('Telegram storyline diagnostic never saves synthetic plots, calls AI or changes actual player data',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_storylines'));
+  assert.equal((last().text.match(/✅/g)||[]).length,14);
+  assert.match(last().text,/✅ Отложенные последствия/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|PRIVATE_STORY/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);
+  assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
+ }finally{DB.sql.close()}
+});

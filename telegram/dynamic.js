@@ -1,3 +1,4 @@
+import {parseStoryline} from './storylines.js';
 import {knownLocation,travelPlan} from './geography.js';
 import {parseCivic,canEnter} from './politics.js';
 import {parseEconomy} from './economy.js';
@@ -34,6 +35,7 @@ export function parseFreeAction(state,raw){
   if(rest)return Number(rest[1])>=1&&Number(rest[1])<=1440&&canRecover(w,'rest')?{kind:'recover',mode:'rest',minutes:Number(rest[1])}:clarify('Уточни безопасное место и длительность отдыха.');
   if(t==='использую ресурс восстановления')return canRecover(w,'care')?{kind:'recover',mode:'care',minutes:5}:clarify('Восстановление недоступно.');
  }
+ const storyline=parseStoryline(w,t);if(storyline)return storyline;
  const civic=parseCivic(w,t);if(civic)return civic;
  const economic=parseEconomy(w,t);if(economic)return economic;
  const development=parseDevelopment(w,t);if(development)return development;

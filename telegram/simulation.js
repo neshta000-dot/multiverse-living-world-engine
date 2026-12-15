@@ -1,3 +1,4 @@
+import {validateStorylines,materializeStorylines,applyStoryline,storylinePlan,completeStoryline,fulfillStorylines,discoverStorylines,storylinesPublic} from './storylines.js';
 import {validateGeography,knownLocation,travelPlan,travelBlockedAt,materializeNature,applyNature,explore,geographyPublic} from './geography.js';
 import {validatePolitics,materializePolitics,applyPolitics,canEnter,civicPlan,completeCivic,rewardCivicWork,politicsPublic} from './politics.js';
 import {validateEconomy,economyPlan,completeEconomy,economyPublic,economyPartnerPresent,wearCombatEquipment} from './economy.js';
@@ -45,6 +46,7 @@ function validate(s){
  validateResearch(w);
  validateEconomy(w);
  validateGeography(w);
+ validateStorylines(w);
  validatePolitics(w);
  validateCombat(w);
  validateDevelopment(w);
@@ -85,7 +87,7 @@ function makeRecord(id,text,visibility,kind,refs=[]){
 function publicView(s){
  const w=s.simulation;
  const e=w.events.find(e=>e.id===w.pending);
- return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{}),...(w.economy?{economy:economyPublic(w)}:{}),...(w.politics?{politics:politicsPublic(w)}:{}),...(w.geography?{geography:geographyPublic(w)}:{})};
+ return {time:gameTime(w.minute),location:w.locations.find(x=>x.id===w.location).name,decision:e?{text:e.text,options:e.options.map(o=>({id:o.id,text:o.text}))}:null,memory:publicMemory(memoryFor(s)),...(w.combat?{combat:combatPublic(w)}:{}),...(w.progression?{development:developmentPublic(w)}:{}),...(w.economy?{economy:economyPublic(w)}:{}),...(w.politics?{politics:politicsPublic(w)}:{}),...(w.geography?{geography:geographyPublic(w)}:{}),...(w.storylines?{storylines:storylinesPublic(w)}:{})};
 }
 export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const src=validate(s);
@@ -96,7 +98,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  if(src.combat?.player.condition===0&&input.kind!=='choose')fail('Character incapacitated');
  const next=clone(s),w=next.simulation,m=memoryFor(next);
  const seq=w.turn+1,entries=[],witnesses=new Map(),milestones=[];
- let end=w.minute,move=null,weatherStop=false,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false,economic=null,partnerLost=false,civic=null,delegateLost=false;
+ let end=w.minute,move=null,weatherStop=false,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false,economic=null,partnerLost=false,civic=null,delegateLost=false,storyline=null,evidence=null;
  const start=w.minute;
  const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
  const stopCombat=()=>{if(w.combat?.status==='active'&&!opponentPresent(w)){w.combat.status='interrupted';emit(makeRecord('turn-'+seq+'-combat-stop','Бой прерван: противник больше недоступен.','player','combat'));milestones.push('combat interrupted');}};
@@ -109,6 +111,8 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  }else if(input.kind==='combat'){
   if(w.combat?.status!=='active'||!permittedActions(w.combat.player,w.combat.rules,{player:true}).includes(input.action))fail('Invalid combat action');
   combatAction=input.action;end+=1;
+ }else if(input.kind==='storyline'){
+  storyline=storylinePlan(w,input);end+=storyline.minutes;
  }else if(input.kind==='civic'){
   civic=civicPlan(w,input);end+=civic.minutes;
  }else if(input.kind==='economy'){
@@ -142,11 +146,17 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  materializeRoutines(w,end);
  materializePolitics(w,end);
  materializeNature(w,end);
+ materializeStorylines(w,end);
  const due=w.events.filter(e=>!e.done&&e.due<=end).sort((a,b)=>a.due-b.due||Number(b.kind==='decision')-Number(a.kind==='decision')||a.id.localeCompare(b.id));
  let interrupted=false;
  for(const e of due){
   if(e.kind==='decision'){end=e.due;w.pending=e.id;interrupted=true;milestones.push('decision pending');break}
   advancePsychology(w,e.due);advanceSocial(w,e.due);w.minute=e.due;e.done=true;
+  if(e.storyline!==undefined){
+   const outcome=applyStoryline(w,e,{playerStationary:!move});
+   if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'world'),outcome.witnesses);milestones.push('storyline event');}
+   continue;
+  }
   if(e.nature!==undefined){
    const outcome=applyNature(w,e,{playerStationary:!move});
    if(outcome)emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'world'),outcome.witnesses);
@@ -183,6 +193,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   emit(makeRecord('turn-'+seq+'-economy',result?result.text:'Хозяйственное действие прервано или условия изменились; операция не выполнена.','player','economy'),result?.witnesses??[]);
   if(result){milestones.push('economic event');
    if(economic.input.mode==='work'){
+    evidence={kind:'work',location:w.location,job:economic.input.id,ref:'turn-'+seq+'-economy'};
     const reputation=rewardCivicWork(w,result.witnesses);
     if(reputation)emit(makeRecord('turn-'+seq+'-reputation',reputation,'player','politics'),result.witnesses);
    }
@@ -205,10 +216,13 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  if(!interrupted&&move){
   if(weatherStop)emit(makeRecord('turn-'+seq+'-weather-stop','Путь прерван изменением погоды. Местоположение не изменилось.','player','location'));
   else if(!canEnter(w,w.location,move.to))emit(makeRecord('turn-'+seq+'-border','Въезд недоступен: условия доступа изменились. Местоположение не изменилось.','player','politics'));
-  else{w.location=move.to;emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));}
+  else{w.location=move.to;evidence={kind:'visit',location:w.location,ref:'turn-'+seq+'-move'};emit(makeRecord('turn-'+seq+'-move','Прибытие: '+w.locations.find(x=>x.id===move.to).name,'player','location'));}
  }
  if(!interrupted&&input.kind==='explore'){
   const found=explore(w);emit(makeRecord('turn-'+seq+'-explore',found.length?'Обнаружены пути: '+found.join(', ')+'.':'Новых путей не обнаружено.','player','location'));if(found.length)milestones.push('geography discovery');
+ }
+ if(!interrupted&&input.kind==='observe'&&w.storylines){
+  evidence={kind:'observe',location:w.location,ref:'turn-'+seq+'-observation'};emit(makeRecord(evidence.ref,'Осмотр местности завершён.','player','location'));
  }
  if(!interrupted&&input.kind==='observe'&&w.geography){
   const geo=geographyPublic(w);emit(makeRecord('turn-'+seq+'-nature','Погода: '+geo.weather.name+'. Местность: '+geo.terrain+'.','player','world'));
@@ -229,6 +243,17 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw'&&!talk.psychology)talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
   talkExperience(talk,choice);
+ }
+ if(storyline){
+  const r=!interrupted?completeStoryline(w,storyline):null;
+  emit(makeRecord('turn-'+seq+'-storyline',r?.text??'Действие с заданием прервано или возможность закрылась.','player','storyline'),r?.witnesses??[]);
+  if(r)milestones.push('storyline decision');
+ }
+ for(const r of fulfillStorylines(w,evidence)){
+  emit(makeRecord('turn-'+seq+'-quest-'+r.id,r.text,'player','storyline',[evidence.ref]),r.witnesses);milestones.push('quest completed');
+ }
+ if(!interrupted&&(input.kind==='observe'||evidence?.kind==='visit'||input.kind==='talk'&&talk))for(const r of discoverStorylines(w)){
+  emit(makeRecord('turn-'+seq+'-discover-'+r.id,r.text,'player','storyline'),r.witnesses);
  }
  // Arrival or observation can reveal previously delivered local news, but never a secret council.
  if(w.politics&&(!interrupted&&move||input.kind==='observe')){
