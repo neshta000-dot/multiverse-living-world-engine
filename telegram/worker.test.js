@@ -1188,3 +1188,85 @@ test('Literary fallback preserves every public event and pending choice without 
  await assert.rejects(()=>sandboxAITurn({...s,story_id:'real-story'},{kind:'observe'},ai,{literary:true}),/Synthetic state required/);
  assert.equal(calls,1);
 });
+
+test('NPC voice and contextual memory use only the addressed NPC, including archived exchanges',async()=>{
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const {dialogueCandidates,sandboxAITurn}=await import('./sandbox-ai.js');
+ const {dialogueContext}=await import('./immersion.js');
+ const s=diagnosticFixture();
+ s.story_id='synthetic-server-save';s.simulation.npcs[0].name='Мира';s.simulation.npcs[0].temperament='outgoing';
+ s.simulation.npcs[1].name='Тар';s.simulation.npcs[1].location='a';s.simulation.npcs[1].temperament='neutral';
+ const first=simulateTurn(s,{kind:'talk',npc:'n1',words:'Привет! SECRET RAW'},{npcChoice:'respond',npcVariant:2}).state;
+ // Move the exchange into permanent archive, as the real memory compactor does.
+ first.memory.archive.push({summary:'архив',records:first.memory.recent.splice(0)});
+ const [mira,tar]=first.simulation.npcs;
+ const plan={options:['respond','observe'],preferred:'respond'};
+ const a=dialogueCandidates(first,mira,plan,'greeting'),b=dialogueCandidates(first,tar,plan,'greeting');
+ assert.equal(a.context.recent.length,1);
+ assert.equal(a.context.recent[0].intent,'greeting');
+ assert.equal(a.choices[0].id,'respond:12');
+ assert.ok(!a.choices.some(c=>c.id==='respond:2'));
+ assert.equal(b.context.recent.length,0);
+ assert.ok(!b.choices.some(c=>c.id==='respond:12'));
+ assert.notEqual(a.context.style,b.context.style);
+ assert.doesNotMatch(JSON.stringify(a),/SECRET RAW/);
+ const reserved=dialogueCandidates(first,{...tar,temperament:'reserved'},plan,'question');
+ assert.equal(reserved.choices[0].id,'respond:17');
+ // Even an explicitly known hidden record is not part of dialogue projection.
+ first.memory=appendRecord(first.memory,'hidden_records',{id:'private-test',version:1,game_time:'День 1 00:01',text:'PRIVATE_SYNTHETIC_SECRET',status:'confirmed',visibility:'hidden',refs:[],kind:'dialogue'});
+ first.memory=setNpcKnowledge(first.memory,'n1',[...first.memory.npc_memory.n1.known_record_ids,'private-test']);
+ assert.doesNotMatch(JSON.stringify(dialogueContext(first,mira)),/PRIVATE_SYNTHETIC_SECRET|SECRET RAW/);
+ const before=JSON.stringify(first);
+ const r=await sandboxAITurn(first,{kind:'talk',npc:'n1',words:'Привет! SECRET RAW'},{run:async(_m,o)=>{
+  const data=JSON.parse(o.messages[1].content);assert.doesNotMatch(JSON.stringify(data),/SECRET RAW|PRIVATE_SYNTHETIC_SECRET/);
+  return {response:{candidate:'respond:12'}};
+ }});
+ assert.match(r.scene,/Снова здравствуй/);
+ assert.equal(r.state.simulation.turn,2);
+ assert.equal(JSON.stringify(first),before);
+ assert.equal(dialogueContext(r.state,r.state.simulation.npcs[0]).history.length,2);
+});
+
+test('Atmospheric scene context comes from current public world; prior context cannot leak raw speech',async()=>{
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const {sandboxAITurn}=await import('./sandbox-ai.js');
+ const {sceneAtmosphere,sceneContinuity}=await import('./immersion.js');
+ const {exactProseQuotes}=await import('./dynamic.js');
+ const s={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const first=simulateTurn(s,{kind:'talk',npc:'n1',words:'Привет! SECRET RAW'},{npcVariant:0}).state;
+ const observed=simulateTurn(first,{kind:'observe'},{npcVariant:0});
+ const expected=sceneAtmosphere(observed.view);
+ assert.equal(expected.length,2);
+ assert.equal(sceneContinuity(first,observed).elapsedMinutes,1);
+ assert.ok(sceneContinuity(first,observed).previousKinds.includes('dialogue'));
+ let payload;
+ const r=await sandboxAITurn(first,{kind:'observe'},{run:async(_m,o)=>{
+  const data=JSON.parse(o.messages[1].content);
+  assert.doesNotMatch(JSON.stringify(data),/SECRET RAW|Слова игрока|npc_memory/);
+  if(!o.response_format){payload=data;return {response:'Над равниной ясное небо.'}}
+  return {response:{approved:true}};
+ }},{literary:true});
+ assert.deepEqual(payload.atmosphere,expected);
+ assert.equal(payload.continuity.previousTurn,true);
+ assert.equal(payload.continuity.sameLocation,true);
+ expected.forEach(line=>assert.ok(r.scene.includes(line)));
+ assert.ok(r.scene.includes('Над равниной ясное небо.'));
+ assert.equal(r.state.simulation.turn,2);
+ assert.equal(exactProseQuotes('Мира ответила: «Слушаю тебя.»',[{text:'Мира: слушает обращение.\n— Слушаю тебя.'}]),true);
+ assert.equal(exactProseQuotes('Мира ответила: «Тебе дарят меч.»',[{text:'Мира: слушает обращение.\n— Слушаю тебя.'}]),false);
+ assert.equal(exactProseQuotes('Мира ответила: «Новая реплика.',[]),false);
+ assert.equal(exactProseQuotes('— Тебе дарят меч.',[]),false);
+});
+
+test('New literary prose rejects fabricated direct speech even if reviewer would approve',async()=>{
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const {prosePreview}=await import('./dynamic.js');
+ const s=diagnosticFixture(),r=simulateTurn(s,{kind:'talk',npc:'n1',words:'Привет!'},{npcVariant:0});
+ let reviews=0;
+ const p=await prosePreview({run:async(_m,o)=>{
+  if(o.response_format){reviews++;return {response:{approved:true}}}
+  return {response:'Собеседник произносит: «Я подарю тебе меч.»'};
+ }},s,r,{name:'Тест'});
+ assert.equal(reviews,0);assert.equal(p.reason,'quality');assert.equal(p.attempts,2);
+});

@@ -5,28 +5,42 @@ import {requestAIJson} from './ai-json.js';
 import {renderScene,sceneFacts} from './narrative.js';
 import {simulateTurn} from './simulation.js';
 import {prosePreview,proseFailureText} from './dynamic.js';
-import {memoryFor,records} from './memory.js';
+import {dialogueContext,speechIntent,sceneAtmosphere} from './immersion.js';
 const exact=(o,keys)=>Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const source=s=>s?.story_id==='synthetic-server-save'&&s?.consentAt==='synthetic'&&s?.confirmed===true&&s?.storyStatus==='active';
-const intent=words=>{
- const x=String(words).trim().toLowerCase();
- if(/^(привет|здравствуй|добрый день|доброе утро)([!., ]|$)/u.test(x))return 'greeting';
- if(/^(спасибо|благодарю)([!., ]|$)/u.test(x))return 'thanks';
- if(/^(до свидания|до встречи|прощай)([!., ]|$)/u.test(x))return 'farewell';
- if(/(?:^|[^а-яё])(помощь|помоги|помочь)(?:$|[^а-яё])/u.test(x))return 'help';
- if(x.includes('?'))return 'question';
- return 'other';
-};
 // Restrict response variants by broad speech act; no actual player text leaves this module.
 const responseVariants={greeting:[2,6,0,1],thanks:[7,0],farewell:[9,0],help:[8,10,3,0],question:[1,4,5,11,0],other:[0,1,3,4]};
-function dialogueCandidates(state,npc,plan,category){
- const old=records(memoryFor(state)).filter(r=>r.visibility==='player'&&r.kind==='dialogue'&&r.id.endsWith('-reply')&&r.text.startsWith(npc.name+': ')).sort((a,b)=>Number(b.id.split('-')[1])-Number(a.id.split('-')[1]))[0];
- const last=old?.text.split('\n').at(-1);
- return plan.options.flatMap(action=>{
-  const variants=NPC_LINES[action].map((line,i)=>({id:action+':'+i,action,variant:i,line})).filter(c=>action!=='respond'||responseVariants[category].includes(c.variant));
-  const fresh=variants.filter(c=>c.line!==last);
-  return fresh.length?fresh:variants;
+const styleOrder={
+ reserved:[16,17,18,0,4,9,7,8,10,11,12,14,15,1,3,2,6,5,13],
+ outgoing:[6,2,13,12,3,10,15,8,7,9,1,5,14,11,0,4,16,17,18],
+ neutral:[1,4,18,11,5,8,14,15,2,0,7,9,3,6,10,12,13,16,17]
+};
+export function dialogueCandidates(state,npc,plan,category){
+ const context=dialogueContext(state,npc),history=context.history;
+ const last=history[0];
+ const previousResponse=last?.reaction==='слушает обращение.';
+ const extra=category==='greeting'&&last?.intent==='greeting'&&previousResponse?[12]:category==='question'&&last?.intent==='question'&&previousResponse?[14]:category==='help'&&last?.intent==='help'&&previousResponse?[15]:[];
+ const styleExtra=category==='greeting'&&npc.temperament==='reserved'?[18]:category==='question'&&npc.temperament==='reserved'?[17]:category==='other'&&last&&previousResponse?[16,13]:[];
+ const allowed=[...responseVariants[category],...extra,...styleExtra];
+ const seen=new Set(history.map(h=>h.line));
+ const choices=plan.options.flatMap(action=>{
+  let variants=NPC_LINES[action].map((line,i)=>({id:action+':'+i,action,variant:i,line})).filter(c=>action!=='respond'||allowed.includes(c.variant));
+  if(action==='respond'){
+   const order=styleOrder[npc.temperament]??styleOrder.neutral;
+   variants.sort((a,b)=>(extra.includes(b.variant)-extra.includes(a.variant))||order.indexOf(a.variant)-order.indexOf(b.variant));
+  }else if(action==='withdraw'||action==='pursue_goal'){
+   if(npc.temperament==='outgoing')variants.sort((a,b)=>b.variant-a.variant);
+   if(npc.temperament==='neutral')variants.sort((a,b)=>Math.abs(a.variant-1)-Math.abs(b.variant-1));
+  }
+  const fresh=variants.filter(c=>!seen.has(c.line));
+  if(fresh.length)return fresh;
+  // If the bounded catalogue is exhausted, avoid the most recent line
+  // where possible rather than preventing an otherwise permitted action.
+  const other=variants.filter(c=>c.line!==last?.line);
+  return other.length?other:variants;
  });
+ const safeHistory=history.map(({intent,reaction,line})=>({intent,reaction,...(Object.values(NPC_LINES).some(lines=>lines.includes(line))?{line}:{})}));
+ return {choices,context:{style:context.style,recent:safeHistory}};
 }
 // No substitution of names, amounts, time, dialogue or choices. Alternative
 // phrasings are authored rules for exact record shapes, not arbitrary model text.
@@ -60,14 +74,14 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
  const plan=result.reactionPlan;
  if(input.kind==='talk'&&plan){
   const npc=state.simulation.npcs.find(n=>n.id===input.npc);
-  const category=intent(input.words);
-  const candidates=dialogueCandidates(state,npc,plan,category);
+  const category=speechIntent(input.words);
+  const {choices:candidates,context}=dialogueCandidates(state,npc,plan,category);
   const fallback=candidates.find(c=>c.action===plan.preferred);
   const ids=candidates.map(x=>x.id);
   try{
    const pick=await requestAIJson(ai,{
-    system:'Choose a permitted reaction and natural Russian reply suited to the synthetic NPC temperament and broad dialogue intent. Never make promises or add facts; return only a candidate ID. Prefer the engine recommendation unless context warrants another permitted choice.',
-    user:JSON.stringify({intent:category,temperament:npc.temperament,preferred:plan.preferred,candidates}),
+    system:'Choose a permitted reaction and natural Russian reply suited to the synthetic NPC temperament and broad dialogue intent. Never make promises or add facts; return only a candidate ID. Prefer the engine recommendation unless context warrants another permitted choice. Respect the character voice and recent dialogue context; past exchanges are not new events. Prefer earlier ranked candidates when equally suitable.',
+    user:JSON.stringify({intent:category,temperament:npc.temperament,preferred:plan.preferred,context,candidates}),
     schema:{type:'object',properties:{candidate:{type:'string',enum:ids}},required:['candidate'],additionalProperties:false},
     validate:o=>exact(o,['candidate'])&&ids.includes(o.candidate)
    });
@@ -103,6 +117,9 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
    const elapsed=result.state.simulation.minute-state.simulation.minute;
    scene=scene.replace('\n\nЧто делаешь дальше?','\n\nПрошло '+elapsed+' мин. игрового времени.\n\nЧто делаешь дальше?');
   }
+  // Scene atmosphere is derived from the current public geography only.
+  const atmosphere=sceneAtmosphere(result.view);
+  if(atmosphere.length)scene=scene.replace(result.view.location+' · '+result.view.time,result.view.location+' · '+result.view.time+'\n\n'+atmosphere.join(' '));
   const p=await prosePreview(ai,state,result,{name:result.view.world?.name||'Учебный мир',law:'Только подтверждённые факты учебного мира, никаких новых событий.'});
   // The main scene remains factual. Drafts are explicitly separated and
   // rejected drafts are never displayed, logged or persisted.
