@@ -402,7 +402,7 @@ test('Free actions: exact speech, observation, time, accessible routes, ambiguou
  const r=await dynamicDiagnostics({run:async(_m,opts)=>{
   calls++;const input=JSON.parse(opts.messages[1].content);
   assert.doesNotMatch(JSON.stringify(input),/PRIVATE_SYNTHETIC_SECRET|telegram_id|Слова игрока/);
-  return calls===1?{response:{scene:'Мира выслушивает обращение посетителя.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}};
+  return calls===1?{response:'Мира выслушивает обращение посетителя.'}:{response:{approved:true}};
  }});
  assert.equal(calls,2);assert.equal(r.preview.source,'ai');assert.ok(Object.values(r.checks).every(Boolean));
  assert.doesNotMatch(r.scenes.join(' '),/PRIVATE_SYNTHETIC_SECRET/);
@@ -412,18 +412,18 @@ test('Dynamic model drafts fail closed on invalid references or reviewer rejecti
  const {dynamicDiagnostics}=await import('./dynamic.js');
  let calls=0;
  const bad=await dynamicDiagnostics({run:async()=>{calls++;return {response:{scene:'Новый выдуманный факт.',refs:['wrong']}}}});
- assert.equal(calls,2);assert.equal(bad.preview.reason,'schema');assert.ok(Object.values(bad.checks).every(Boolean));
+ assert.equal(calls,2);assert.equal(bad.preview.reason,'format');assert.ok(Object.values(bad.checks).every(Boolean));
  calls=0;
  const rejected=await dynamicDiagnostics({run:async(_m,opts)=>{
   calls++;const input=JSON.parse(opts.messages[1].content);
-  return input.evidence?{response:{scene:'Игрок сам выбрал действие.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:false}};
+  return input.evidence?{response:'Игрок сам выбрал действие.'}:{response:{approved:false}};
  }});
  assert.equal(calls,4);assert.equal(rejected.preview.reason,'review');assert.equal(rejected.preview.draft,undefined);
  const missing=await dynamicDiagnostics(null);assert.equal(missing.preview.reason,'binding');
 });
 test('Telegram dynamic test is isolated from profile, memory and saves',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async(_m,opts)=>{calls++;const input=JSON.parse(opts.messages[1].content);assert.doesNotMatch(JSON.stringify(input),/PRIVATE PLAYER/);return calls===1?{response:{scene:'Мира выслушивает обращение посетителя.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}}}}};
+ const env={DB,AI:{run:async(_m,opts)=>{calls++;const input=JSON.parse(opts.messages[1].content);assert.doesNotMatch(JSON.stringify(input),/PRIVATE PLAYER/);return calls===1?{response:'Мира выслушивает обращение посетителя.'}:{response:{approved:true}}}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -1068,13 +1068,13 @@ test('Interactive Telegram sandbox: explicit start, factual scenes, durable turn
 test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempotent persistence',async()=>{
  const DB=d1(),log=[],calls=[];let seq=200,mode='valid';
  const env={DB,AI:{run:async(_model,opts)=>{
-  const data=JSON.parse(opts.messages[1].content),schema=opts.response_format.json_schema.properties;
+  const data=JSON.parse(opts.messages[1].content),schema=opts.response_format?.json_schema.properties||{};
   calls.push(data);
   assert.doesNotMatch(JSON.stringify(data),/SECRET RAW|REAL PLAYER|telegram_id|consentAt|synthetic-server-save/);
   if(mode==='error')throw Error('quota exceeded');
   if(schema.candidate)return {response:mode==='invalid'?{candidate:'fabricated',story:'NOT CANON'}:{candidate:data.candidates.find(x=>x.id==='respond:2')?.id??data.candidates[0].id}};
   if(schema.variants)return {response:mode==='invalid'?{variants:data.options.map(()=>99)}:{variants:data.options.map(o=>o.variants.length-1)}};
-  if(schema.scene)return {response:{scene:'Осмотр местности уже завершён.',refs:data.evidence.map(x=>x.id)}};
+  if(!opts.response_format)return {response:mode==='fragment'?', Город Вейран, День 1 00:08':'Осмотр местности уже завершён.'};
   if(schema.approved)return {response:{approved:mode!=='reject-draft'}};
   throw Error('Unexpected schema');
  }}};
@@ -1116,7 +1116,13 @@ test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempote
   mode='error';await msg('/test_ai осматриваюсь');assert.match(last().text,/ИИ недоступен/);
   mode='valid';await msg('/test_prose осматриваюсь');assert.match(last().text,/Литературный ИИ-черновик/);
   assert.ok(!records(snap().state.memory).some(r=>r.text==='Осмотр местности уже завершён.')); // prose never becomes a fact
-  mode='reject-draft';await msg('/test_prose осматриваюсь');assert.match(last().text,/черновик отклонён/);assert.doesNotMatch(last().text,/Литературный ИИ-черновик/);
+  mode='reject-draft';await msg('/test_prose осматриваюсь');assert.match(last().text,/Резервное повествование.*[\s\S]*проверка согласованности не пройдена/);assert.match(last().text,/На равнине ясно\./);assert.doesNotMatch(last().text,/Литературный ИИ-черновик/);
+  mode='fragment';const fragmentUpdate=update('/test_prose осматриваюсь');await run(fragmentUpdate);
+  assert.match(last().text,/локальная проверка: неполный или неподходящий литературный текст; попыток: 2/);
+  assert.doesNotMatch(last().text,/, Город Вейран, День 1 00:08/);
+  const fragmentSave=snap(),fragmentCount=calls.length;
+  await run(fragmentUpdate);assert.equal(calls.length,fragmentCount);assert.deepEqual(snap(),fragmentSave);
+  mode='error';await msg('/test_prose осматриваюсь');assert.match(last().text,/квоты или частоты запросов/);assert.match(last().text,/На равнине ясно\./);
   assert.doesNotMatch(JSON.stringify(calls),/SECRET RAW|REAL PLAYER|telegram_id|consentAt|synthetic-server-save/);
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').get(),real);
  }finally{DB.sql.close()}
@@ -1129,22 +1135,56 @@ test('Literary quality gate rejects production fragment, retries once, rejects r
   assert.equal(completeProse(fragment,'Город Вейран','День 1 00:08'),false,fragment);
  }
  assert.equal(completeProse('На площади прозвучал колокол.','Площадь','День 1 00:08'),true);
- const s=diagnosticFixture(),r=simulateTurn(s,{kind:'observe'}),before=JSON.stringify(s),after=JSON.stringify(r.state);
+ const s=diagnosticFixture(),r=simulateTurn(s,{kind:'talk',npc:'n1',words:'Привет!',},{npcVariant:0}),before=JSON.stringify(s),after=JSON.stringify(r.state);
  let calls=0;
- const valid='Осмотр местности уже завершён.';
+ const valid='Собеседник выслушивает обращение посетителя.';
  const retry=await prosePreview({run:async(_m,o)=>{
   calls++;const data=JSON.parse(o.messages[1].content);
-  if(o.response_format.json_schema.properties.approved)return {response:{approved:true}};
-  return {response:{scene:calls===1?', Город Вейран, День 1 00:08':valid,refs:data.evidence.map(x=>x.id)}};
+  if(o.response_format?.json_schema.properties.approved)return {response:{approved:true}};
+  assert.equal(o.response_format,undefined);return {response:calls===1?', Город Вейран, День 1 00:08':valid};
  }},s,r,{name:'Тест'});
  assert.equal(calls,3);assert.equal(retry.source,'ai');assert.equal(retry.attempts,2);assert.equal(retry.draft,valid);
  calls=0;
  const repeated=await prosePreview({run:async(_m,o)=>{
   calls++;const data=JSON.parse(o.messages[1].content);
-  return {response:{scene:', Город Вейран, День 1 00:08',refs:data.evidence.map(x=>x.id)}};
+  return {response:', Город Вейран, День 1 00:08'};
  }},s,r,{name:'Тест'});
- assert.equal(calls,2);assert.equal(repeated.source,'fallback');assert.equal(repeated.draft,undefined);
+ assert.equal(calls,2);assert.equal(repeated.source,'fallback');assert.equal(repeated.draft,undefined);assert.equal(repeated.reason,'quality');assert.equal(repeated.stage,'validation');
  calls=0;
  const quota=await prosePreview({run:async()=>{calls++;throw Error('quota exceeded')}},s,r,{name:'Тест'});
- assert.equal(calls,1);assert.equal(quota.reason,'quota');assert.equal(JSON.stringify(s),before);assert.equal(JSON.stringify(r.state),after);
+ assert.equal(calls,1);assert.equal(quota.reason,'quota');assert.equal(quota.stage,'generation');assert.equal(JSON.stringify(s),before);assert.equal(JSON.stringify(r.state),after);
+ calls=0;
+ const noFacts=await prosePreview({run:async()=>{calls++;throw Error('must not run')}},s,simulateTurn(s,{kind:'observe'}),{name:'Тест'});
+ assert.equal(noFacts.reason,'no_facts');assert.equal(noFacts.attempts,0);assert.equal(calls,0);
+ const cut=await prosePreview({run:async()=>({response:valid,finish_reason:'length'})},s,r,{name:'Тест'});
+ assert.equal(cut.reason,'truncated');assert.equal(cut.attempts,2);assert.equal(cut.stage,'generation');
+ const malformed=await prosePreview({run:async(_m,o)=>o.response_format?{response:{approved:'yes'}}:{response:valid}},s,r,{name:'Тест'});
+ assert.equal(malformed.reason,'schema');assert.equal(malformed.stage,'review');assert.equal(malformed.attempts,2);
+});
+
+test('Literary fallback preserves every public event and pending choice without private facts or extra turns',async()=>{
+ const {sandboxAITurn,phraseOptions}=await import('./sandbox-ai.js');
+ const {diagnosticFixture}=await import('./simulation.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const fixture=diagnosticFixture();
+ const s={...fixture,story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic'};
+ const before=JSON.stringify(s);
+ s.simulation.events[0].text='PRIVATE_SYNTHETIC_SECRET';
+ let calls=0;
+ const ai={run:async()=>{calls++;throw Error('quota exceeded')}};
+ const r=await sandboxAITurn(s,{kind:'move',destination:'b'},ai,{literary:true});
+ assert.equal(r.state.simulation.pending,'e3');
+ assert.equal(r.state.simulation.location,'a');
+ assert.equal(r.state.simulation.minute,8);
+ assert.equal(calls,1);
+ for(const fact of sceneFacts(s,r))assert.ok(r.scene.includes(phraseOptions(fact).at(-1)));
+ for(const option of r.view.decision.options)assert.ok(r.scene.includes(option.text));
+ assert.doesNotMatch(r.scene,/PRIVATE_SYNTHETIC_SECRET/);
+ assert.match(r.scene,/Резервное повествование/);
+ assert.match(r.scene,/Какое решение принимаешь/);
+ assert.equal(r.state.memory.significant_turns,1);
+ assert.equal(s.simulation.minute,0);
+ assert.equal(JSON.parse(before).simulation.minute,s.simulation.minute);
+ await assert.rejects(()=>sandboxAITurn({...s,story_id:'real-story'},{kind:'observe'},ai,{literary:true}),/Synthetic state required/);
+ assert.equal(calls,1);
 });

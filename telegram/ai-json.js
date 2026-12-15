@@ -44,3 +44,19 @@ export async function requestAIJson(ai,{system,user,schema,validate,maxTokens=12
  if(!obj||typeof obj!=='object'||Array.isArray(obj)||!validate(obj))reject('schema');
  return obj;
 }
+
+// Free text is used only by the non-canonical synthetic prose preview. Do not
+// request structured decoding for prose; raw provider text stays internal.
+export async function requestAIText(ai,{system,user,maxTokens=280,temperature=0.35}){
+ if(typeof ai?.run!=='function')reject('binding');
+ let result;
+ try{
+  result=await ai.run(AI_MODEL,{messages:[{role:'system',content:system},{role:'user',content:user}],max_tokens:maxTokens,temperature});
+ }catch(e){reject(providerReason(e))}
+ if(['length','max_tokens'].includes(result?.finish_reason))reject('truncated');
+ const raw=result?.response;
+ if(raw==null||typeof raw==='string'&&!raw.trim())reject('empty');
+ if(typeof raw!=='string')reject('format');
+ if(raw.length>1200)reject('quality');
+ return raw.trim();
+}

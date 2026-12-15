@@ -13,7 +13,7 @@ import {combatDiagnostics} from './combat-diagnostics.js';
 import {socialDiagnostics} from './social-diagnostics.js';
 import {psychologyDiagnostics} from './psychology-diagnostics.js';
 import {livingDiagnostics} from './living-world.js';
-import {dynamicDiagnostics} from './dynamic.js';
+import {dynamicDiagnostics,proseFailureText} from './dynamic.js';
 import {narrativeDiagnostics} from './narrative.js';
 import {aiFailureText} from './ai-json.js';
 import {runDiagnostics,diagnosticFixture,coordinateTurn} from './simulation.js';
@@ -380,7 +380,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   const names={speech:'Распознавание обращений и точных слов',actions:'Свободный ввод: осмотр, ожидание, путь',constraints:'Отказ от неоднозначных и недоступных действий',time:'Причинность и время',decision:'Остановка до решения',privacy:'Изоляция скрытых сведений',isolation:'Изоляция состояния и черновика'};
   const report=Object.entries(result.checks).map(([k,v])=>(v?'✅ ':'❌ ')+names[k]).join('\n');
   const p=result.preview;
-  const preview=p.source==='ai'?'✅ Получен ИИ-черновик, модельная проверка пройдена. Это не подтверждённый игровой факт и не сохранение.\n\n'+p.draft:'⚠️ '+(p.reason==='review'?'Модельная проверка отклонила черновик.':aiFailureText(p.reason))+' Использовано описание движка.';
+  const preview=p.source==='ai'?'✅ Получен ИИ-черновик, модельная проверка пройдена. Это не подтверждённый игровой факт и не сохранение.\n\n'+p.draft:'⚠️ '+proseFailureText(p)+' Использовано описание движка.';
   return display(header('ПРОВЕРКА СВОБОДНЫХ ДЕЙСТВИЙ')+'Фиксированный искусственный тест.\n\n'+report+'\n\n'+preview+'\n\nСцены по фактам движка:\n'+result.scenes.join('\n\n')+'\n\nИгровая память и анкета не изменены. История не запущена.',[['Проверка движка','diagnostics'],...BACK]);
  }
  if(a==='diagnostics_living'){

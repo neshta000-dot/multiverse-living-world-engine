@@ -1,10 +1,10 @@
 // Opt-in synthetic narration. Only engine-issued facts and authored phrase
-// candidates leave the Worker; model outputs are bounded selections, not prose.
+// candidates leave the Worker; experimental prose never enters canonical memory.
 import {NPC_LINES} from './dialogue.js';
 import {requestAIJson} from './ai-json.js';
 import {renderScene,sceneFacts} from './narrative.js';
 import {simulateTurn} from './simulation.js';
-import {prosePreview} from './dynamic.js';
+import {prosePreview,proseFailureText} from './dynamic.js';
 import {memoryFor,records} from './memory.js';
 const exact=(o,keys)=>Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const source=s=>s?.story_id==='synthetic-server-save'&&s?.consentAt==='synthetic'&&s?.confirmed===true&&s?.storyStatus==='active';
@@ -35,8 +35,8 @@ export function phraseOptions(r){
  const weather=/^Погода: ([^.]+)\. Местность: ([^.]+)\.$/u.exec(t);
  if(r.kind==='world'&&weather){
   variants.push('Погода — '+weather[1]+'. Тип местности — '+weather[2]+'.');
-  const terrain={'Равнина':'На равнине','Лес':'В лесу','Горы':'В горах','Побережье':'На побережье'}[weather[2]];
-  const sky={'Ясно':'ясно','Облачно':'облачно','Дождь':'идёт дождь','Снег':'идёт снег'}[weather[1]];
+  const terrain={'Равнина':'На равнине','Лес':'В лесу','Горы':'В горах','Побережье':'На побережье','Берег':'На берегу','Лесная долина':'В лесной долине'}[weather[2]];
+  const sky={'Ясно':'ясно','Облачно':'облачно','Дождь':'идёт дождь','Снег':'идёт снег','Туман':'стоит туман','Буря':'бушует буря'}[weather[1]];
   if(terrain&&sky)variants.push(terrain+' '+sky+'.');
  }
  if(r.kind==='location'&&t==='Осмотр местности завершён.')variants.push('Осмотр окрестностей завершён.');
@@ -79,7 +79,7 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
  const facts=sceneFacts(state,result);
  let wording=null;
  // Large scenes retain all engine facts and skip expensive model selection.
- if(facts.length&&facts.length<=18){
+ if(!literary&&facts.length&&facts.length<=18){
   const options=facts.map((r,i)=>({index:i,kind:r.kind,variants:phraseOptions(r)}));
   if(options.some(o=>o.variants.length>1)){
    try{
@@ -94,15 +94,23 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
    }catch{prose='fallback'}
   }
  }
+ // Prose mode always has a fluent, deterministic representation of the
+ // approved facts. Unknown record shapes remain verbatim; no fact is dropped.
+ if(literary)wording=facts.map(r=>phraseOptions(r).at(-1));
  let scene=renderScene(state,result,wording);
- // Optional creative experiment: reviewed but never authoritative. It cannot
- // introduce state changes, and is not indexed into world or NPC memory.
- if(literary&&facts.length&&facts.length<=12){
+ if(literary){
+  if(!facts.length&&result.state.simulation.minute>state.simulation.minute){
+   const elapsed=result.state.simulation.minute-state.simulation.minute;
+   scene=scene.replace('\n\nЧто делаешь дальше?','\n\nПрошло '+elapsed+' мин. игрового времени.\n\nЧто делаешь дальше?');
+  }
   const p=await prosePreview(ai,state,result,{name:result.view.world?.name||'Учебный мир',law:'Только подтверждённые факты учебного мира, никаких новых событий.'});
-  const block=p.source==='ai'?'Литературный ИИ-черновик (модельная проверка; не игровой факт):\n'+p.draft:'Литературный черновик отклонён или недоступен. Показаны подтверждённые события.';
+  // The main scene remains factual. Drafts are explicitly separated and
+  // rejected drafts are never displayed, logged or persisted.
+  const block=p.source==='ai'?'Литературный ИИ-черновик (модельная проверка; не игровой факт):\n'+p.draft+'\nПопыток генерации: '+p.attempts+'.':'Резервное повествование по фактам движка.\nПричина: '+proseFailureText(p);
   const prompt=result.view.decision?'Какое решение принимаешь?':'Что делаешь дальше?';
   const pos=scene.lastIndexOf(prompt);
   scene=pos>=0?scene.slice(0,pos)+block+'\n\n'+scene.slice(pos):scene+'\n\n'+block;
+  return {...result,scene,dialogue,prose:p.source};
  }
  const label=dialogue==='ai'||prose==='ai'?'ИИ: проверенные варианты формулировок.' : dialogue==='fallback'||prose==='fallback'?'ИИ недоступен или ответ отклонён; использованы факты движка.':'ИИ не требовался; использованы факты движка.';
  return {...result,scene:scene+'\n\n'+label,dialogue,prose};
