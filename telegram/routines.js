@@ -1,3 +1,4 @@
+import {routineTravelAllowed} from './geography.js';
 import {canEnter} from './politics.js';
 import {economyDuration,applyEconomyRoutine,cancelEconomy} from './economy.js';
 import {applyResearchRoutine,cancelResearch} from './research.js';
@@ -94,7 +95,7 @@ export function applyRoutine(w,e,{playerStationary}){
  if(r.kind==='researchStart'&&w.economy?.sessions.some(s=>s.actor===npc.id))return skip();
  if(r.kind==='researchStart'||r.kind==='researchFinish')return applyResearchRoutine(w,e,{playerStationary});
  if(r.kind==='depart'){
-  if(npc.transit||npc.location!==r.from||!canEnter(w,r.from,r.to,npc.id))return skip();
+  if(npc.transit||npc.location!==r.from||!canEnter(w,r.from,r.to,npc.id)||!routineTravelAllowed(w,r.from,r.to,w.minute,w.minute))return skip();
   const arrival=w.events.find(x=>x.id===occurrence(day,r.arrival));
   invariant(!!arrival&&!arrival.done);
   cancelResearch(npc);cancelEconomy(w,npc.id);
@@ -104,7 +105,7 @@ export function applyRoutine(w,e,{playerStationary}){
  }
  if(r.kind==='arrive'){
   if(npc.transit?.arrival!==e.id)return skip();
-  if(!canEnter(w,npc.location,npc.transit.to,npc.id)){npc.transit=null;npc.activity=null;return finish(name(npc)+' не смог пересечь границу.',npc.location,[npc.id]);}
+  if(!canEnter(w,npc.location,npc.transit.to,npc.id)||!routineTravelAllowed(w,npc.location,npc.transit.to,e.due-w.routes.find(x=>x.from===npc.location&&x.to===npc.transit.to).minutes,e.due)){npc.transit=null;npc.activity=null;return finish(name(npc)+(w.geography?' не смог завершить путь.':' не смог пересечь границу.'),npc.location,[npc.id]);}
   npc.location=npc.transit.to;npc.transit=null;npc.activity=null;
   return finish(name(npc)+' прибывает: '+place(npc.location)+'.',npc.location,[npc.id]);
  }

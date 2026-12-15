@@ -1,3 +1,4 @@
+import {knownLocation,travelPlan} from './geography.js';
 import {parseCivic,canEnter} from './politics.js';
 import {parseEconomy} from './economy.js';
 import {parseDevelopment} from './progression.js';
@@ -42,9 +43,16 @@ export function parseFreeAction(state,raw){
   const minutes=Number(wait[1])*(wait[2].startsWith('ч')?60:1);
   return minutes>=1&&minutes<=1440?{kind:'wait',minutes}:clarify('Уточни длительность от 1 минуты до 24 часов.');
  }
+ if(w.geography&&t==='исследую окрестности')return {kind:'explore'};
+ const modeMove=/^(?:еду|плыву|иду) (?:в|к|на) (.+) (верхом|на лодке|пешком)$/.exec(t);
+ if(w.geography&&modeMove){
+  const mode={'верхом':'ride','на лодке':'boat','пешком':'walk'}[modeMove[2]];
+  const matches=w.locations.filter(l=>knownLocation(w,l.id)&&aliases(l).includes(modeMove[1])&&w.routes.some(r=>r.from===w.location&&r.to===l.id&&travelPlan(w,r,mode))&&canEnter(w,w.location,l.id));
+  return matches.length===1?{kind:'move',destination:matches[0].id,mode}:clarify('Нет однозначного доступного маршрута.');
+ }
  const move=/^(?:иду|направляюсь|двигаюсь|пойду)\s+(?:в|к|на)\s+(.+)$/.exec(t);
  if(move){
-  const matches=w.locations.filter(l=>aliases(l).includes(move[1])&&w.routes.some(r=>r.from===w.location&&r.to===l.id)&&canEnter(w,w.location,l.id));
+  const matches=w.locations.filter(l=>knownLocation(w,l.id)&&aliases(l).includes(move[1])&&w.routes.some(r=>r.from===w.location&&r.to===l.id&&travelPlan(w,r))&&canEnter(w,w.location,l.id));
   return matches.length===1?{kind:'move',destination:matches[0].id}:clarify('Нет однозначного доступного маршрута.');
  }
  // Quoted words are preserved verbatim, not interpreted as engine instructions.

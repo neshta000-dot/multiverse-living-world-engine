@@ -1,3 +1,4 @@
+import {gatheringAllowed} from './geography.js';
 import {canPoliticalTrade} from './politics.js';
 // Fictional finite economy. Whole units; no real money or transactions.
 const ok=v=>{if(!v)throw Error('Invalid economy state or action')};
@@ -73,7 +74,7 @@ function execute(w,a,input){
  const location=actor(w,a).location;
  let minutes,text,witnesses=[],price=null;
  if(mode==='gather'){
-  const x=find(e.nodes,input.id);ok(x&&x.location===location&&access(w,a,x)&&x.remaining>=x.yield);
+  const x=find(e.nodes,input.id);ok(x&&x.location===location&&access(w,a,x)&&x.remaining>=x.yield&&gatheringAllowed(w,x));
   wear(u,x.tool,x.wear);put(w,u,x.item,x.yield);x.remaining-=x.yield;minutes=x.minutes;text='Получен ресурс: '+item(w,x.item).name+' × '+x.yield;
  }else if(mode==='craft'){
   const x=find(e.recipes,input.id);ok(x&&x.location===location&&(x.property===null||access(w,a,find(e.properties,x.property))));
@@ -107,6 +108,7 @@ export function economyPlan(w,a,input){
 export function completeEconomy(w,a,plan){
  // Atomic replacement only after all constraints are rechecked. No price change without new choice.
  try{
+  if(plan.input.mode==='gather'&&!gatheringAllowed(w,find(w.economy.nodes,plan.input.id),w.minute-plan.minutes,w.minute))return null;
   const copy=structuredClone(w),r=execute(copy,a,plan.input);
   if(r.price!==plan.price||r.minutes!==plan.minutes)return null;
   w.economy=copy.economy;return r;

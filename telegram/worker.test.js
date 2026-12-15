@@ -772,3 +772,44 @@ test('Telegram politics diagnostic is synthetic and never saves faction state to
   assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
  }finally{DB.sql.close()}
 });
+
+test('Fictional geography: weather, calendar, transport, bounded ecology, discovery and interruptions',async()=>{
+ const {geographyFixture,geographyDiagnostics}=await import('./geography-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ assert.ok(Object.values(geographyDiagnostics().checks).every(Boolean));
+ const s=geographyFixture(),before=JSON.stringify(s);
+ const invalid=geographyFixture();invalid.simulation.geography.renewables[0].capacity=1;
+ assert.throws(()=>simulateTurn(invalid,{kind:'menu'}),/Invalid geography/);
+ const fake=geographyFixture();fake.simulation.events.push({id:'nature-1-a',due:1440,text:'Nature cycle',kind:'world',visibility:'player',done:false,witnesses:[],nature:'a'});
+ assert.throws(()=>simulateTurn(fake,{kind:'menu'}),/Invalid geography/);
+ assert.throws(()=>simulateTurn(s,{kind:'move',destination:'c'}),/No known route/);
+ const pending=geographyFixture();pending.simulation.minute=1439;
+ pending.simulation.events.push({id:'decision',due:1440,text:'Решение',kind:'decision',visibility:'player',done:false,witnesses:[],options:[{id:'yes',text:'Да'},{id:'no',text:'Нет'}]});
+ const stopped=simulateTurn(pending,{kind:'wait',minutes:10});
+ assert.equal(stopped.state.simulation.geography.species[0].population,9);
+ assert.equal(stopped.state.simulation.events.filter(e=>e.nature&&e.done).length,0);
+ const chosen=simulateTurn(stopped.state,{kind:'choose',option:'yes'});
+ assert.equal(chosen.state.simulation.geography.species[0].population,7);
+ assert.equal(chosen.state.simulation.events.filter(e=>e.nature&&e.done).length,3);
+ assert.equal(JSON.stringify(s),before);
+});
+test('Telegram geography diagnostic is synthetic and never saves environmental state to actual player',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_geography'));
+  assert.equal((last().text.match(/✅/g)||[]).length,13);
+  assert.match(last().text,/✅ Климат, сезоны и игровой календарь/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER|PRIVATE_VALLEY|PRIVATE_REGION|PRIVATE_SPECIES/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);
+  assert.deepEqual(JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state),original);
+ }finally{DB.sql.close()}
+});
