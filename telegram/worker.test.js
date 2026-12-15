@@ -402,7 +402,7 @@ test('Free actions: exact speech, observation, time, accessible routes, ambiguou
  const r=await dynamicDiagnostics({run:async(_m,opts)=>{
   calls++;const input=JSON.parse(opts.messages[1].content);
   assert.doesNotMatch(JSON.stringify(input),/PRIVATE_SYNTHETIC_SECRET|telegram_id|Слова игрока/);
-  return calls===1?{response:{scene:'Мира выслушивает обращение.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}};
+  return calls===1?{response:{scene:'Мира выслушивает обращение посетителя.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}};
  }});
  assert.equal(calls,2);assert.equal(r.preview.source,'ai');assert.ok(Object.values(r.checks).every(Boolean));
  assert.doesNotMatch(r.scenes.join(' '),/PRIVATE_SYNTHETIC_SECRET/);
@@ -412,18 +412,18 @@ test('Dynamic model drafts fail closed on invalid references or reviewer rejecti
  const {dynamicDiagnostics}=await import('./dynamic.js');
  let calls=0;
  const bad=await dynamicDiagnostics({run:async()=>{calls++;return {response:{scene:'Новый выдуманный факт.',refs:['wrong']}}}});
- assert.equal(calls,1);assert.equal(bad.preview.reason,'schema');assert.ok(Object.values(bad.checks).every(Boolean));
+ assert.equal(calls,2);assert.equal(bad.preview.reason,'schema');assert.ok(Object.values(bad.checks).every(Boolean));
  calls=0;
  const rejected=await dynamicDiagnostics({run:async(_m,opts)=>{
   calls++;const input=JSON.parse(opts.messages[1].content);
-  return calls===1?{response:{scene:'Игрок выбрал действие.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:false}};
+  return input.evidence?{response:{scene:'Игрок сам выбрал действие.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:false}};
  }});
- assert.equal(calls,2);assert.equal(rejected.preview.reason,'review');assert.equal(rejected.preview.draft,undefined);
+ assert.equal(calls,4);assert.equal(rejected.preview.reason,'review');assert.equal(rejected.preview.draft,undefined);
  const missing=await dynamicDiagnostics(null);assert.equal(missing.preview.reason,'binding');
 });
 test('Telegram dynamic test is isolated from profile, memory and saves',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async(_m,opts)=>{calls++;const input=JSON.parse(opts.messages[1].content);assert.doesNotMatch(JSON.stringify(input),/PRIVATE PLAYER/);return calls===1?{response:{scene:'Мира выслушивает обращение.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}}}}};
+ const env={DB,AI:{run:async(_m,opts)=>{calls++;const input=JSON.parse(opts.messages[1].content);assert.doesNotMatch(JSON.stringify(input),/PRIVATE PLAYER/);return calls===1?{response:{scene:'Мира выслушивает обращение посетителя.',refs:input.evidence.map(x=>x.id)}}:{response:{approved:true}}}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -1074,7 +1074,7 @@ test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempote
   if(mode==='error')throw Error('quota exceeded');
   if(schema.candidate)return {response:mode==='invalid'?{candidate:'fabricated',story:'NOT CANON'}:{candidate:data.candidates.find(x=>x.id==='respond:2')?.id??data.candidates[0].id}};
   if(schema.variants)return {response:mode==='invalid'?{variants:data.options.map(()=>99)}:{variants:data.options.map(o=>o.variants.length-1)}};
-  if(schema.scene)return {response:{scene:'Осмотр окрестностей завершён.',refs:data.evidence.map(x=>x.id)}};
+  if(schema.scene)return {response:{scene:'Осмотр местности уже завершён.',refs:data.evidence.map(x=>x.id)}};
   if(schema.approved)return {response:{approved:mode!=='reject-draft'}};
   throw Error('Unexpected schema');
  }}};
@@ -1099,15 +1099,52 @@ test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempote
   assert.match(after.response,/Здравствуй/);assert.doesNotMatch(after.response,/SECRET RAW/);
   assert.ok(records(after.state.memory).some(r=>r.text.includes('Здравствуй')));
   await run(talk);assert.equal(calls.length,count);assert.deepEqual(snap(),after);
+  // Same greeting must not repeat the immediately preceding authored response.
+  await msg('/test_ai говорю '+npc+': «Привет! SECRET RAW»');
+  const nextDialogue=calls.slice(count).find(c=>c.candidates);
+  assert.equal(nextDialogue.intent,'greeting');
+  assert.ok(!nextDialogue.candidates.some(c=>c.id==='respond:2'));
+  assert.doesNotMatch(last().text,/Здравствуй\. Чем могу помочь\?/);
+  await msg('/test_ai говорю '+npc+': «Спасибо! SECRET RAW»');
+  const gratitude=calls.filter(c=>c.candidates).at(-1);
+  assert.equal(gratitude.intent,'thanks');
+  assert.ok(gratitude.candidates.filter(c=>c.action==='respond').every(c=>['respond:0','respond:7'].includes(c.id)));
   mode='invalid';await msg('/test_ai говорю '+npc+': «Привет! SECRET RAW»');assert.match(last().text,/ответ отклонён/);assert.doesNotMatch(last().text,/fabricated|NOT CANON/);
   const invalidBefore=snap(),invalidCount=calls.length;
   await msg('/test_ai неизвестное действие');assert.equal(calls.length,invalidCount);assert.deepEqual(snap(),invalidBefore);
   await msg('/test_ai осматриваюсь');assert.match(last().text,/ответ отклонён/);assert.doesNotMatch(last().text,/NOT CANON/);
   mode='error';await msg('/test_ai осматриваюсь');assert.match(last().text,/ИИ недоступен/);
   mode='valid';await msg('/test_prose осматриваюсь');assert.match(last().text,/Литературный ИИ-черновик/);
-  assert.ok(!records(snap().state.memory).some(r=>r.text==='Осмотр окрестностей завершён.')); // prose never becomes a fact
+  assert.ok(!records(snap().state.memory).some(r=>r.text==='Осмотр местности уже завершён.')); // prose never becomes a fact
   mode='reject-draft';await msg('/test_prose осматриваюсь');assert.match(last().text,/черновик отклонён/);assert.doesNotMatch(last().text,/Литературный ИИ-черновик/);
   assert.doesNotMatch(JSON.stringify(calls),/SECRET RAW|REAL PLAYER|telegram_id|consentAt|synthetic-server-save/);
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').get(),real);
  }finally{DB.sql.close()}
+});
+
+test('Literary quality gate rejects production fragment, retries once, rejects repeat and quota, preserves facts',async()=>{
+ const {completeProse,prosePreview}=await import('./dynamic.js');
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ for(const fragment of [', Город Вейран, День 1 00:08','Город Вейран, День 1 00:08.','Город Вейран, его тихие окрестности.','На площади прозвучал колокол','Погода: ясная.','На площади прозвучал колокол и.','На площади прозвучал колокол. На площади прозвучал колокол.','На площади прозвучал колокол.\nЧто дальше?']){
+  assert.equal(completeProse(fragment,'Город Вейран','День 1 00:08'),false,fragment);
+ }
+ assert.equal(completeProse('На площади прозвучал колокол.','Площадь','День 1 00:08'),true);
+ const s=diagnosticFixture(),r=simulateTurn(s,{kind:'observe'}),before=JSON.stringify(s),after=JSON.stringify(r.state);
+ let calls=0;
+ const valid='Осмотр местности уже завершён.';
+ const retry=await prosePreview({run:async(_m,o)=>{
+  calls++;const data=JSON.parse(o.messages[1].content);
+  if(o.response_format.json_schema.properties.approved)return {response:{approved:true}};
+  return {response:{scene:calls===1?', Город Вейран, День 1 00:08':valid,refs:data.evidence.map(x=>x.id)}};
+ }},s,r,{name:'Тест'});
+ assert.equal(calls,3);assert.equal(retry.source,'ai');assert.equal(retry.attempts,2);assert.equal(retry.draft,valid);
+ calls=0;
+ const repeated=await prosePreview({run:async(_m,o)=>{
+  calls++;const data=JSON.parse(o.messages[1].content);
+  return {response:{scene:', Город Вейран, День 1 00:08',refs:data.evidence.map(x=>x.id)}};
+ }},s,r,{name:'Тест'});
+ assert.equal(calls,2);assert.equal(repeated.source,'fallback');assert.equal(repeated.draft,undefined);
+ calls=0;
+ const quota=await prosePreview({run:async()=>{calls++;throw Error('quota exceeded')}},s,r,{name:'Тест'});
+ assert.equal(calls,1);assert.equal(quota.reason,'quota');assert.equal(JSON.stringify(s),before);assert.equal(JSON.stringify(r.state),after);
 });

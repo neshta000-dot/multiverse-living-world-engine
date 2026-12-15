@@ -5,21 +5,40 @@ import {requestAIJson} from './ai-json.js';
 import {renderScene,sceneFacts} from './narrative.js';
 import {simulateTurn} from './simulation.js';
 import {prosePreview} from './dynamic.js';
+import {memoryFor,records} from './memory.js';
 const exact=(o,keys)=>Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
 const source=s=>s?.story_id==='synthetic-server-save'&&s?.consentAt==='synthetic'&&s?.confirmed===true&&s?.storyStatus==='active';
 const intent=words=>{
  const x=String(words).trim().toLowerCase();
  if(/^(привет|здравствуй|добрый день|доброе утро)([!., ]|$)/u.test(x))return 'greeting';
+ if(/^(спасибо|благодарю)([!., ]|$)/u.test(x))return 'thanks';
+ if(/^(до свидания|до встречи|прощай)([!., ]|$)/u.test(x))return 'farewell';
  if(/(?:^|[^а-яё])(помощь|помоги|помочь)(?:$|[^а-яё])/u.test(x))return 'help';
  if(x.includes('?'))return 'question';
  return 'other';
 };
+// Restrict response variants by broad speech act; no actual player text leaves this module.
+const responseVariants={greeting:[2,6,0,1],thanks:[7,0],farewell:[9,0],help:[8,10,3,0],question:[1,4,5,11,0],other:[0,1,3,4]};
+function dialogueCandidates(state,npc,plan,category){
+ const old=records(memoryFor(state)).filter(r=>r.visibility==='player'&&r.kind==='dialogue'&&r.id.endsWith('-reply')&&r.text.startsWith(npc.name+': ')).sort((a,b)=>Number(b.id.split('-')[1])-Number(a.id.split('-')[1]))[0];
+ const last=old?.text.split('\n').at(-1);
+ return plan.options.flatMap(action=>{
+  const variants=NPC_LINES[action].map((line,i)=>({id:action+':'+i,action,variant:i,line})).filter(c=>action!=='respond'||responseVariants[category].includes(c.variant));
+  const fresh=variants.filter(c=>c.line!==last);
+  return fresh.length?fresh:variants;
+ });
+}
 // No substitution of names, amounts, time, dialogue or choices. Alternative
 // phrasings are authored rules for exact record shapes, not arbitrary model text.
 export function phraseOptions(r){
  const t=r.text,variants=[t];
  const weather=/^Погода: ([^.]+)\. Местность: ([^.]+)\.$/u.exec(t);
- if(r.kind==='world'&&weather)variants.push('Погода — '+weather[1]+'. Тип местности — '+weather[2]+'.');
+ if(r.kind==='world'&&weather){
+  variants.push('Погода — '+weather[1]+'. Тип местности — '+weather[2]+'.');
+  const terrain={'Равнина':'На равнине','Лес':'В лесу','Горы':'В горах','Побережье':'На побережье'}[weather[2]];
+  const sky={'Ясно':'ясно','Облачно':'облачно','Дождь':'идёт дождь','Снег':'идёт снег'}[weather[1]];
+  if(terrain&&sky)variants.push(terrain+' '+sky+'.');
+ }
  if(r.kind==='location'&&t==='Осмотр местности завершён.')variants.push('Осмотр окрестностей завершён.');
  if(r.kind==='location'&&t==='Новых путей не обнаружено.')variants.push('Новые маршруты не обнаружены.');
  if(r.kind==='location'&&t.startsWith('Прибытие: '))variants.push('Место прибытия — '+t.slice(10)+'.');
@@ -41,19 +60,21 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
  const plan=result.reactionPlan;
  if(input.kind==='talk'&&plan){
   const npc=state.simulation.npcs.find(n=>n.id===input.npc);
-  const candidates=plan.options.flatMap(action=>NPC_LINES[action].map((line,i)=>({id:action+':'+i,action,variant:i,line})));
+  const category=intent(input.words);
+  const candidates=dialogueCandidates(state,npc,plan,category);
+  const fallback=candidates.find(c=>c.action===plan.preferred);
   const ids=candidates.map(x=>x.id);
   try{
    const pick=await requestAIJson(ai,{
     system:'Choose a permitted reaction and natural Russian reply suited to the synthetic NPC temperament and broad dialogue intent. Never make promises or add facts; return only a candidate ID. Prefer the engine recommendation unless context warrants another permitted choice.',
-    user:JSON.stringify({intent:intent(input.words),temperament:npc.temperament,preferred:plan.preferred,candidates}),
+    user:JSON.stringify({intent:category,temperament:npc.temperament,preferred:plan.preferred,candidates}),
     schema:{type:'object',properties:{candidate:{type:'string',enum:ids}},required:['candidate'],additionalProperties:false},
     validate:o=>exact(o,['candidate'])&&ids.includes(o.candidate)
    });
    const chosen=candidates.find(c=>c.id===pick.candidate);
    result=simulateTurn(state,input,{npcChoice:chosen.action,npcVariant:chosen.variant});
    dialogue='ai';
-  }catch{dialogue='fallback'}
+  }catch{result=simulateTurn(state,input,{npcChoice:fallback.action,npcVariant:fallback.variant});dialogue='fallback'}
  }
  const facts=sceneFacts(state,result);
  let wording=null;
@@ -65,7 +86,7 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
     const pick=await requestAIJson(ai,{
      system:'Select the most natural Russian wording for each chronological fictional scene fact. Each index must occur exactly once, in supplied order. Output only an array of integer variant indices in the JSON object. Never rewrite text or add facts.',
      user:JSON.stringify({location:result.view.location,time:result.view.time,options}),
-     schema:{type:'object',properties:{variants:{type:'array',items:{type:'integer',minimum:0,maximum:1},minItems:options.length,maxItems:options.length}},required:['variants'],additionalProperties:false},
+     schema:{type:'object',properties:{variants:{type:'array',items:{type:'integer',minimum:0,maximum:Math.max(...options.map(o=>o.variants.length-1))},minItems:options.length,maxItems:options.length}},required:['variants'],additionalProperties:false},
      validate:o=>exact(o,['variants'])&&Array.isArray(o.variants)&&o.variants.length===options.length&&o.variants.every((v,i)=>Number.isInteger(v)&&v>=0&&v<options[i].variants.length),
      maxTokens:160
     });
@@ -78,8 +99,10 @@ export async function sandboxAITurn(state,input,ai,{literary=false}={}){
  // introduce state changes, and is not indexed into world or NPC memory.
  if(literary&&facts.length&&facts.length<=12){
   const p=await prosePreview(ai,state,result,{name:result.view.world?.name||'Учебный мир',law:'Только подтверждённые факты учебного мира, никаких новых событий.'});
-  if(p.source==='ai')scene+='\n\nЛитературный ИИ-черновик (модельная проверка; не игровой факт):\n'+p.draft;
-  else scene+='\n\nЛитературный черновик отклонён или недоступен.';
+  const block=p.source==='ai'?'Литературный ИИ-черновик (модельная проверка; не игровой факт):\n'+p.draft:'Литературный черновик отклонён или недоступен. Показаны подтверждённые события.';
+  const prompt=result.view.decision?'Какое решение принимаешь?':'Что делаешь дальше?';
+  const pos=scene.lastIndexOf(prompt);
+  scene=pos>=0?scene.slice(0,pos)+block+'\n\n'+scene.slice(pos):scene+'\n\n'+block;
  }
  const label=dialogue==='ai'||prose==='ai'?'ИИ: проверенные варианты формулировок.' : dialogue==='fallback'||prose==='fallback'?'ИИ недоступен или ответ отклонён; использованы факты движка.':'ИИ не требовался; использованы факты движка.';
  return {...result,scene:scene+'\n\n'+label,dialogue,prose};
