@@ -84,3 +84,33 @@ export async function largeSaveDiagnostics(db){
  }
  return {...result,checks:{...result.checks,cleanup}};
 }
+
+// Explicit isolated archive-store diagnostic. Use a smaller artificial
+// threshold on this disposable repository only; production sandbox keeps its
+// normal threshold. This avoids a multi-megabyte stress run on every click.
+export async function archiveDiagnostics(db){
+ const store=serverSave(db,{archiveThreshold:1}),id='test-'+crypto.randomUUID(),s=fixture();
+ const entry=(i,text)=>({id:'archive-probe-'+i,version:1,game_time:'День 1 00:00',text,status:'observed',visibility:'player',refs:i?['archive-probe-'+(i-1)]:[],kind:'world'});
+ s.memory.archive=[{summary:'Synthetic archive probe',records:Array.from({length:160},(_,i)=>entry(i,'Событие 🧪 '.repeat(100)))}];
+ s.memory.recent=Array.from({length:24},(_,i)=>entry(160+i,'Synthetic recent '+i));
+ const head=async()=>JSON.parse((await db.prepare('SELECT current FROM mlw_save_diagnostics_v1 WHERE test_id=?').bind(id).first()).current);
+ await store.init();await store.cleanup();
+ let result,cleanup=false;
+ try{
+  const created=await store.create(id,s),before=await head(),loaded=await store.read(id);
+  const first=await store.commit(id,0,10,{kind:'observe'}),after=await head(),saved=await store.read(id);
+  const duplicate=await store.commit(id,0,10,{kind:'wait',minutes:10});
+  const restored=await store.recover(id,{revision:1,request:11,confirmed:true}),back=await head(),recovered=await store.read(id);
+  result={bytes:before.archive.bytes,pages:before.archive.pages,checks:{
+   separated:created&&before.state.memory.archive.length===0&&before.archive.pages>1,
+   exact:same(loaded.state,s),
+   incremental:first.status==='committed'&&after.archive.pages>before.archive.pages&&after.archive.pages-before.archive.pages<=2&&same(saved.state.memory.archive[0],s.memory.archive[0]),
+   duplicate:duplicate.status==='duplicate'&&duplicate.response===first.response,
+   restore:restored.status==='restored'&&back.archive.root===before.archive.root&&same(recovered.state,s)
+  }};
+ }finally{
+  const removed=await store.remove(id),remaining=await db.prepare('SELECT COUNT(*) n FROM mlw_save_diagnostic_archive_v1 WHERE test_id=?').bind(id).first();
+  cleanup=removed&&remaining.n===0;
+ }
+ return {...result,checks:{...result.checks,cleanup}};
+}

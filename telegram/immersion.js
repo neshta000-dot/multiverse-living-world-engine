@@ -13,19 +13,26 @@ export function speechIntent(words){
  return 'other';
 }
 const turn=r=>Number(/^turn-(\d+)-/.exec(r.id)?.[1]??-1);
-export function dialogueContext(state,npc){
+export function dialogueContext(state,npc,category=null){
  const m=memoryFor(state),known=new Set(m.npc_memory[npc.id]?.known_record_ids??[]);
- const visible=records(publicMemory(m)).filter(r=>r.kind==='dialogue'&&known.has(r.id)&&r.status==='observed');
+ const visible=records(m).filter(r=>r.visibility==='player'&&r.kind==='dialogue'&&known.has(r.id)&&r.status==='observed');
  const byId=new Map(visible.map(r=>[r.id,r]));
- const history=visible.filter(r=>r.id.endsWith('-reply')&&turn(r)>=0).sort((a,b)=>turn(b)-turn(a)).slice(0,3).flatMap(r=>{
+ const history=[];let relevant=null;
+ for(const r of visible.filter(r=>r.id.endsWith('-reply')&&turn(r)>=0).sort((a,b)=>turn(b)-turn(a))){
   const word=byId.get('turn-'+turn(r)+'-words');
-  if(!word||!r.refs.includes(word.id)||!word.text.startsWith('Слова игрока: '))return [];
+  if(!word||!r.refs.includes(word.id)||!word.text.startsWith('Слова игрока: '))continue;
   const line=r.text.split('\n').at(-1);
   // Only engine-authored canonical lines can be exposed, and only after
   // the caller checks against the allowed phrase catalogue.
   const reaction=/^(?:[^\n]+: )?(слушает обращение\.|прекращает общение\.|наблюдает\.|продолжает свои дела\.)$/u.exec(r.text.split('\n')[0])?.[1];
-  return [{intent:speechIntent(word.text.slice('Слова игрока: '.length)),reaction:reaction??'unknown',line:line.startsWith('— ')?line:'',turn:turn(r)}];
- });
+  const item={intent:speechIntent(word.text.slice('Слова игрока: '.length)),reaction:reaction??'unknown',line:line.startsWith('— ')?line:'',turn:turn(r)};
+  if(history.length<3)history.push(item);
+  if(!relevant&&category&&category!=='other'&&item.intent===category)relevant=item;
+  if(history.length===3&&(!category||category==='other'||relevant))break;
+ }
+ // Preserve the two most recent valid exchanges; an older same-category
+ // memory may replace only the third slot. Never increase the AI data budget.
+ if(relevant&&history.length===3&&!history.includes(relevant))history[2]=relevant;
  return {history,style:({reserved:'сдержанный, краткий',outgoing:'открытый, разговорный',neutral:'спокойный, деловой'})[npc.temperament]??'нейтральный'};
 }
 export function sceneAtmosphere(view){

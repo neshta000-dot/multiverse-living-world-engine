@@ -17,7 +17,7 @@ const styleOrder={
  neutral:[1,4,18,11,5,8,14,15,2,0,7,9,3,6,10,12,13,16,17]
 };
 export function dialogueCandidates(state,npc,plan,category){
- const context=dialogueContext(state,npc),history=context.history;
+ const context=dialogueContext(state,npc,category),history=context.history;
  const last=history[0];
  const previousResponse=last?.reaction==='слушает обращение.';
  const extra=category==='greeting'&&last?.intent==='greeting'&&previousResponse?[12]:category==='question'&&last?.intent==='question'&&previousResponse?[14]:category==='help'&&last?.intent==='help'&&previousResponse?[15]:[];
@@ -89,7 +89,7 @@ export async function sandboxAITurn(state,input,ai,{literary=false,clean=false}=
   const ids=candidates.map(x=>x.id);
   try{
    const pick=await requestAIJson(ai,{
-    system:'Choose a permitted reaction and natural Russian reply suited to the synthetic NPC temperament and broad dialogue intent. Never make promises or add facts; return only a candidate ID. Prefer the engine recommendation unless context warrants another permitted choice. Respect the character voice and recent dialogue context; past exchanges are not new events. Prefer earlier ranked candidates when equally suitable.',
+    system:'Choose a permitted reaction and natural Russian reply suited to the synthetic NPC temperament and broad dialogue intent. Never make promises or add facts; return only a candidate ID. Prefer the engine recommendation unless context warrants another permitted choice. Respect the character voice and bounded dialogue context (the third exchange may be an older relevant memory); past exchanges are not new events. Prefer earlier ranked candidates when equally suitable.',
     user:JSON.stringify({intent:category,temperament:npc.temperament,preferred:plan.preferred,context,candidates}),
     schema:{type:'object',properties:{candidate:{type:'string',enum:ids}},required:['candidate'],additionalProperties:false},
     validate:o=>exact(o,['candidate'])&&ids.includes(o.candidate)

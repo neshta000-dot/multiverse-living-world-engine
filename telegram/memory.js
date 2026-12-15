@@ -50,7 +50,8 @@ export function npcContext(m,npcId){
  return records(m).filter(r=>known.has(r.id)).map(copy);
 }
 export function setNpcKnowledge(m,npcId,ids,lastInteraction=null,obligations=[]){
- if(!/^[A-Za-z0-9_-]{1,80}$/.test(npcId)||['__proto__','constructor','prototype'].includes(npcId)||!Array.isArray(ids)||ids.some(id=>!records(m).some(r=>r.id===id))||(lastInteraction!==null&&typeof lastInteraction!=='string')||!Array.isArray(obligations)||obligations.some(x=>typeof x!=='string'))throw Error('Invalid NPC memory');
+ const existing=new Set(records(m).map(r=>r.id));
+ if(!/^[A-Za-z0-9_-]{1,80}$/.test(npcId)||['__proto__','constructor','prototype'].includes(npcId)||!Array.isArray(ids)||ids.some(id=>!existing.has(id))||(lastInteraction!==null&&typeof lastInteraction!=='string')||!Array.isArray(obligations)||obligations.some(x=>typeof x!=='string'))throw Error('Invalid NPC memory');
  const out=copy(m);out.npc_memory[npcId]={known_record_ids:[...new Set(ids)],last_interaction:lastInteraction,obligations:[...obligations]};return out;
 }
 // Future gameplay coordinator only. No Telegram menu invokes this function.

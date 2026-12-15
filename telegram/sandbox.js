@@ -1,6 +1,7 @@
 // Interactive test-only adapter. Player identity is used only for authorization;
 // no real profile, settings, world, or memory enter the synthetic snapshot.
 import {serverSave,SANDBOX_TABLE,MODE_TABLE,SANDBOX_PARTS} from './server-save.js';
+import {SANDBOX_ARCHIVE} from './archive-store.js';
 import {generateWorld,compileWorld} from './worlds.js';
 import {newMemory} from './memory.js';
 import {simulateTurn} from './simulation.js';
@@ -27,12 +28,13 @@ export async function deleteSandboxAndPlayer(db,id,session,rev){
  await serverSave(db,{owner:{id,session}}).init();
  // Same transaction: if the player revision has changed, delete neither.
  const result=await db.batch([
+  db.prepare('DELETE FROM '+SANDBOX_ARCHIVE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+SANDBOX_PARTS+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+MODE_TABLE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+SANDBOX_TABLE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare("DELETE FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?").bind(id,rev,session)
  ]);
- return result[3];
+ return result[4];
 }
 export async function interactiveSandbox({db,id,session,action,raw,request,display,ai}){
  const store=serverSave(db,{owner:{id,session}}),sid=await key(id,session);

@@ -8,8 +8,9 @@ import {renderContextScene,validNarrationContext} from './story-render.js';
 import {sandboxAITurn,storyPhraseOptions} from './sandbox-ai.js';
 import {runTextSequence} from './sequence.js';
 import {records,markCheckpoint} from './memory.js';
-const INLINE_MAX=700000, PART_BYTES=256000;
-// Operational bound, not a D1 row limit. Never discard old records to meet it.
+import {SANDBOX_ARCHIVE,DIAGNOSTIC_ARCHIVE,archiveSchema,appendArchive,readArchive,validateArchiveRef} from './archive-store.js';
+const INLINE_MAX=700000, PART_BYTES=256000, ARCHIVE_THRESHOLD=4*1024*1024;
+// Operational bound for working snapshots, not the independent archive. Never discard records to meet it.
 // At most 33 part inserts in one batch; no individual value exceeds 256 KB.
 const MAX=8*1024*1024, WRITE_MAX=MAX-4096;
 const FORMAT='mlw-synthetic-parts-v1';
@@ -35,15 +36,27 @@ function validate(s){
  ensure(new Set(all.map(r=>r.id+'@'+r.version)).size===all.length&&all.every(r=>r.refs.every(id=>ids.has(id)))&&Object.values(m.npc_memory).every(n=>n.known_record_ids.every(id=>ids.has(id))));
  ensure(m.last_checkpoint_turn<=w.turn&&m.checkpoints.every(c=>c.complete===true&&c.turn<=w.turn));
 }
-async function pack(id,revision,request,state,response,narration=null,restoring=false){
+async function pack(id,revision,request,state,response,narration=null,restoring=false,prior=null,archiveThreshold=ARCHIVE_THRESHOLD){
  ensure(idOk(id)&&int(revision)&&int(request,-1)&&typeof response==='string'&&response.length<=4000);
- const payload=JSON.stringify({format:'mlw-synthetic-server-v1',revision,request,state,response,...(narration?{narration}:{})});
- const bytes=enc.encode(payload);
- if(bytes.length>(restoring?MAX:WRITE_MAX))throw new SnapshotCapacityError();
  validate(state);
  ensure(narration===null||validNarrationContext(narration,state),'Invalid narration context');
+ const groups=state.memory.archive;
+ let archive=null,archiveWrites=[],stored=state;
+ // Legacy small snapshots stay unchanged. Large archives transition once;
+ // after transition add only new groups and reuse the authenticated prefix.
+ if(prior?.archiveRef||enc.encode(JSON.stringify(groups)).length>=archiveThreshold){
+  const ref=prior?.archiveRef??null,prefix=ref?.groups??0;
+  ensure(groups.length>=prefix&&(!prefix||JSON.stringify(groups.slice(0,prefix))===JSON.stringify(prior.state.memory.archive)),'Archive prefix changed');
+  const added=await appendArchive(id,ref,groups.slice(prefix));
+  if(!added)throw new SnapshotCapacityError();
+  archive=added.ref;archiveWrites=added.writes;
+  stored={...state,memory:{...state.memory,archive:[]}};
+ }
+ const payload=JSON.stringify({format:'mlw-synthetic-server-v1',revision,request,state:stored,response,...(narration?{narration}:{}),...(archive?{archive}: {})});
+ const bytes=enc.encode(payload);
+ if(bytes.length>(restoring?MAX:WRITE_MAX))throw new SnapshotCapacityError();
  const checksum=await digest(id,payload);
- if(bytes.length<=INLINE_MAX)return {payload,checksum,parts:[]};
+ if(bytes.length<=INLINE_MAX)return {payload,checksum,parts:[],archiveWrites};
  const parts=[];
  for(let start=0;start<bytes.length;){
   let end=Math.min(start+PART_BYTES,bytes.length);
@@ -52,16 +65,21 @@ async function pack(id,revision,request,state,response,narration=null,restoring=
   parts.push(decoder.decode(bytes.subarray(start,end)));start=end;
  }
  const snapshot=crypto.randomUUID();
- return {payload:JSON.stringify({format:FORMAT,snapshot,count:parts.length,bytes:bytes.length}),checksum,parts,snapshot};
+ return {payload:JSON.stringify({format:FORMAT,snapshot,count:parts.length,bytes:bytes.length}),checksum,parts,snapshot,archiveWrites};
 }
-async function validatePayload(id,payload,checksum){
+async function validatePayload(id,payload,checksum,loadArchive){
  ensure(typeof payload==='string'&&enc.encode(payload).length<=MAX&&await digest(id,payload)===checksum,'Snapshot checksum mismatch');
  const x=JSON.parse(payload);
  ensure(x.format==='mlw-synthetic-server-v1'&&int(x.revision)&&int(x.request,-1)&&typeof x.response==='string'&&x.response.length<=4000);
+ if(x.archive!==undefined){
+  validateArchiveRef(x.archive);ensure(Array.isArray(x.state?.memory?.archive)&&x.state.memory.archive.length===0);
+  x.state.memory.archive=await loadArchive(x.archive);
+  Object.defineProperty(x,'archiveRef',{value:x.archive,enumerable:false});delete x.archive;
+ }
  validate(x.state);ensure(x.narration===undefined||validNarrationContext(x.narration,x.state),'Invalid narration context');return x;
 }
-export function serverSave(db,{owner=null}={}){
- const TABLE=owner?SANDBOX_TABLE:'mlw_save_diagnostics_v1',PARTS=owner?SANDBOX_PARTS:DIAGNOSTIC_PARTS;
+export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD}={}){
+ const TABLE=owner?SANDBOX_TABLE:'mlw_save_diagnostics_v1',PARTS=owner?SANDBOX_PARTS:DIAGNOSTIC_PARTS,ARCHIVE=owner?SANDBOX_ARCHIVE:DIAGNOSTIC_ARCHIVE;
  const guard=owner?" AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND json_extract(state,'$.session')=? AND json_extract(state,'$.consentAt') IS NOT NULL)":"";
  const auth=owner?[owner.id,owner.session]:[];
  const ownerWhere=owner?' WHERE 1=1'+guard:'';
@@ -69,7 +87,7 @@ export function serverSave(db,{owner=null}={}){
  // Pointer and full payload are bound to the same test ID. A missing,
  // reordered, oversized or tampered part cannot produce a readable snapshot.
  const unpack=async(id,pointer,checksum)=>{
-  if(!isManifest(pointer))return validatePayload(id,pointer,checksum);
+  if(!isManifest(pointer))return validatePayload(id,pointer,checksum,ref=>readArchive(db,ARCHIVE,id,ref));
   ensure(pointer.length<=1024,'Invalid snapshot manifest');
   const m=JSON.parse(pointer);
   ensure(m.format===FORMAT&&Object.keys(m).length===4&&/^[a-f0-9-]{36}$/.test(m.snapshot)&&int(m.count,1)&&m.count<=Math.ceil(MAX/(PART_BYTES-3))&&int(m.bytes,INLINE_MAX+1)&&m.bytes<=MAX,'Invalid snapshot manifest');
@@ -81,21 +99,22 @@ export function serverSave(db,{owner=null}={}){
    const n=enc.encode(r.data).length;ensure(n>0&&n<=PART_BYTES,'Invalid snapshot part size');size+=n;
   }
   ensure(size===m.bytes,'Snapshot part size mismatch');
-  return validatePayload(id,rows.map(r=>r.data).join(''),checksum);
+  return validatePayload(id,rows.map(r=>r.data).join(''),checksum,ref=>readArchive(db,ARCHIVE,id,ref));
  };
  const garbage=id=>db.prepare('DELETE FROM '+PARTS+' WHERE test_id=? AND NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+PARTS+'.test_id AND (head.current='+PARTS+'.manifest OR head.previous='+PARTS+'.manifest))').bind(id);
  // The compare-and-swap head is written first inside the transaction.
  // Part rows are inserted only for the winning pointer. A failed insert
  // rolls back the head and all part writes. Reclaim only unreferenced parts.
  const persist=async(id,stmt,p,old=null,forceCleanup=false)=>{
-  if(!p.parts.length&&!forceCleanup&&!isManifest(old?.current)&&!isManifest(old?.previous))return stmt.run();
+  if(!p.parts.length&&!p.archiveWrites.length&&!forceCleanup&&!isManifest(old?.current)&&!isManifest(old?.previous))return stmt.run();
   const writes=p.parts.map((data,i)=>db.prepare('INSERT INTO '+PARTS+' (test_id,snapshot_id,manifest,part,data) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM '+TABLE+' WHERE test_id=? AND current=? AND checksum=?)').bind(id,p.snapshot,p.payload,i,data,id,p.payload,p.checksum));
-  return (await db.batch([stmt,...writes,garbage(id)]))[0];
+  const archiveWrites=p.archiveWrites.map(page=>db.prepare('INSERT INTO '+ARCHIVE+' (test_id,hash,prev,start,data) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM '+TABLE+' WHERE test_id=? AND current=? AND checksum=?) ON CONFLICT(test_id,hash) DO UPDATE SET prev=excluded.prev,start=excluded.start,data=excluded.data WHERE prev<>excluded.prev OR start<>excluded.start OR data<>excluded.data').bind(id,page.hash,page.prev,page.start,page.data,id,p.payload,p.checksum));
+  return (await db.batch([stmt,...writes,...archiveWrites,garbage(id)]))[0];
  };
  const row=async id=>{ensure(idOk(id));return db.prepare('SELECT * FROM '+TABLE+' WHERE test_id=?').bind(id).first()};
  const current=async(id,r)=>{ensure(r,'Snapshot missing');const x=await unpack(id,r.current,r.checksum);ensure(x.revision===r.revision&&x.request===r.last_request,'Snapshot metadata mismatch');return x};
  return {
-  async init(){await db.prepare(createTable(TABLE)).run();await db.prepare(createParts(PARTS)).run();if(owner)await db.prepare('CREATE TABLE IF NOT EXISTS '+MODE_TABLE+' (test_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, request INTEGER NOT NULL)').run();},
+  async init(){await db.prepare(createTable(TABLE)).run();await db.prepare(createParts(PARTS)).run();await db.prepare(archiveSchema(ARCHIVE)).run();if(owner)await db.prepare('CREATE TABLE IF NOT EXISTS '+MODE_TABLE+' (test_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL, request INTEGER NOT NULL)').run();},
   async textMode(id){ensure(owner&&idOk(id));return db.prepare('SELECT enabled,request FROM '+MODE_TABLE+' WHERE test_id=?').bind(id).first()},
   async setTextMode(id,enabled,request,revision){
    ensure(owner&&idOk(id)&&int(request)&&[false,true,2].includes(enabled));
@@ -117,11 +136,11 @@ export function serverSave(db,{owner=null}={}){
     ensure(int(request));
     const r=await row(id);
     if(r&&!(r.current===''&&r.checksum===''&&request>r.last_request))return false;
-    const p=await pack(id,r?r.revision+1:0,request,state,'');
+    const p=await pack(id,r?r.revision+1:0,request,state,'',null,false,null,archiveThreshold);
     const stmt=r?db.prepare('UPDATE '+TABLE+" SET revision=revision+1,last_request=?,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND current='' AND checksum=''"+guard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,...auth):db.prepare('INSERT OR IGNORE INTO '+TABLE+' (test_id,revision,last_request,current,checksum,previous,previous_checksum,touched) SELECT ?,0,?,?,?,NULL,NULL,?'+ownerWhere).bind(id,request,p.payload,p.checksum,Date.now(),...auth);
     return (await persist(id,stmt,p,r)).meta.changes===1;
    }
-   const p=await pack(id,0,-1,state,'');
+   const p=await pack(id,0,-1,state,'',null,false,null,archiveThreshold);
    const stmt=db.prepare('INSERT OR IGNORE INTO '+TABLE+' (test_id,revision,last_request,current,checksum,previous,previous_checksum,touched) VALUES (?,0,-1,?,?,NULL,NULL,?)').bind(id,p.payload,p.checksum,Date.now());
    return (await persist(id,stmt,p)).meta.changes===1;
   },
@@ -159,7 +178,7 @@ export function serverSave(db,{owner=null}={}){
     }else scene=result.scene??renderScene(old.state,result);
    }
    const response=owner?(scene.length<=3600?scene:Array.from(scene).slice(0,1500).join('')+'…\n\n'+(input.kind==='sequence'?(result.view.decision?(result.view.decision.text+'\n'+result.view.decision.options.map(o=>'• '+o.text).join('\n')).slice(0,1500)+'\nКакое решение принимаешь?':'Что делаешь дальше?')+'\n\n':'')+'Открой /sandbox для текущего состояния и решения.'):'Ход '+result.state.simulation.turn+' · '+result.view.time;
-   let p;try{p=await pack(id,r.revision+1,request,result.state,response,scene.length<=3600?narration:null)}catch(e){if(e instanceof SnapshotCapacityError)return {status:'capacity',revision:r.revision};throw e}
+   let p;try{p=await pack(id,r.revision+1,request,result.state,response,scene.length<=3600?narration:null,false,old,archiveThreshold)}catch(e){if(e instanceof SnapshotCapacityError)return {status:'capacity',revision:r.revision};throw e}
    const modeGuard=modeRequest===null?'':' AND EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND enabled=? AND request=?)';
    const stmt=db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,previous=current,previous_checksum=checksum,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=?'+guard+modeGuard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,...auth,...(modeRequest===null?[]:[id,modeType,modeRequest]));
    const changed=await persist(id,stmt,p,r);
@@ -172,7 +191,7 @@ export function serverSave(db,{owner=null}={}){
    const previous=await unpack(id,r.previous,r.previous_checksum);
    ensure(previous.revision<r.revision&&previous.request<r.last_request,'Invalid backup metadata');
    // Restore as a NEW revision; never reset the delivery high-water mark.
-   const p=await pack(id,r.revision+1,request,previous.state,'Восстановлен предыдущий проверенный снимок.',previous.narration??null,true);
+   const p=await pack(id,r.revision+1,request,previous.state,'Восстановлен предыдущий проверенный снимок.',previous.narration??null,true,previous,archiveThreshold);
    const modeFence=owner?' AND NOT EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND request>?)':'';
    const stmt=db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=? AND previous_checksum=?'+guard+modeFence).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,r.previous_checksum,...auth,...(owner?[id,request]:[]));
    const changed=await persist(id,stmt,p,r,true);
@@ -181,12 +200,12 @@ export function serverSave(db,{owner=null}={}){
   async erase(id,revision,request){
    ensure(owner&&idOk(id)&&int(revision)&&int(request));
    const stmt=db.prepare('UPDATE '+TABLE+" SET revision=revision+1,last_request=?,current='',checksum='',previous=NULL,previous_checksum=NULL,touched=? WHERE test_id=? AND revision=? AND last_request<?"+guard+' AND NOT EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND request>?)').bind(request,Date.now(),id,revision,request,...auth,id,request);
-   const [q]=await db.batch([stmt,garbage(id)]);
+   const [q]=await db.batch([stmt,garbage(id),db.prepare('DELETE FROM '+ARCHIVE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM "+TABLE+" WHERE test_id=? AND current='' AND checksum='' AND last_request=?)").bind(id,id,request)]);
    return q.meta.changes===1;
   },
-  async remove(id){ensure(!owner);ensure(idOk(id));await db.batch([db.prepare('DELETE FROM '+TABLE+' WHERE test_id=?').bind(id),garbage(id)]);return !await row(id)},
+  async remove(id){ensure(!owner);ensure(idOk(id));await db.batch([db.prepare('DELETE FROM '+TABLE+' WHERE test_id=?').bind(id),garbage(id),db.prepare('DELETE FROM '+ARCHIVE+' WHERE test_id=?').bind(id)]);return !await row(id)},
   // Only expired synthetic rows, never player data. If a Worker dies before
   // finally cleanup, the next manual diagnostic can remove the orphan.
-  async cleanup(now=Date.now()){ensure(!owner);await db.batch([db.prepare('DELETE FROM '+TABLE+' WHERE touched<?').bind(now-86400000),db.prepare('DELETE FROM '+PARTS+' WHERE NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+PARTS+'.test_id AND (head.current='+PARTS+'.manifest OR head.previous='+PARTS+'.manifest))')]);}
+  async cleanup(now=Date.now()){ensure(!owner);await db.batch([db.prepare('DELETE FROM '+TABLE+' WHERE touched<?').bind(now-86400000),db.prepare('DELETE FROM '+PARTS+' WHERE NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+PARTS+'.test_id AND (head.current='+PARTS+'.manifest OR head.previous='+PARTS+'.manifest))'),db.prepare('DELETE FROM '+ARCHIVE+' WHERE NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+ARCHIVE+'.test_id)')]);}
  };
 }
