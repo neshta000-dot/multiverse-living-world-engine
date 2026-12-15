@@ -213,3 +213,27 @@ The coordinator, original-world adapter, free-input parser and factual scene ren
 The new server-save adapter is deliberately restricted to generated synthetic sessions and a separate `mlw_save_diagnostics_v1` table. It writes the current snapshot, preceding snapshot, SHA-256 checksums bound to the diagnostic session, revision and monotonically increasing request receipt in a single conditional SQL update. Snapshots are capped at 700,000 encoded bytes each; validation checks simulation, clock, memory and references before use. Duplicate latest requests return the stored response; older or stale revisions are rejected. Checkpoint metadata is only marked complete inside the full atomically persisted state. Explicit recovery copies a validated prior state into a newer revision while keeping the request high-water mark; invalid snapshots or backups fail closed. SHA-256 detects accidental corruption, not malicious database modifications by a privileged operator. Only the preceding snapshot is retained, not an off-site disaster backup.
 
 The local suite simulates failures before and after SQL commit; the Telegram diagnostic uses actual D1 binding with random synthetic IDs, verifies concurrent writes, rereads, corruption rejection, recovery and cleanup, and never touches player rows. Temporary test rows are deleted in finally; if a Worker is terminated before cleanup, the next diagnostic removes test rows older than 24 hours. No live player story creation, live routing, real-player migration, or guaranteed recovery from provider-wide data loss. The existing player draft save system is unchanged. Diagnostic: /admin → Проверка игрового движка → Проверить серверные сохранения.
+
+### Интерактивный игровой полигон (Telegram)
+
+`/sandbox` (или «Администратор мультивселенной → Игровой полигон») показывает
+отдельный учебный мир; создание требует подтверждения. Это не запуск личной
+истории, и `/continue` по-прежнему не запускает её.
+
+- `/test осматриваюсь`, `/test жду 5 минут`, `/test исследую окрестности`;
+  другие действия — по поддерживаемой грамматике свободного ввода.
+- Сцены строятся только из наблюдаемых фактов симуляции, без вызова Workers AI.
+- Подтверждённый ход и текст ответа сохраняются вместе, с предыдущим снимком,
+  ревизией и номером доставки Telegram; повтор последнего сообщения не
+  выполняет второй ход. Меню, уточнение и просмотр не продвигают время.
+- `/sandbox` показывает состояние и последнюю сохранённую сцену; откат
+  и удаление учебного мира требуют отдельного подтверждения.
+- Таблица `mlw_sandbox_v1` не содержит реальную анкету, настройки или память.
+  Идентификатор записи привязан к текущей сессии согласия. Удаление
+  полигона очищает оба снимка, оставляя только технический номер доставки
+  для защиты от старых сообщений. `/delete_data` удаляет и эту отметку
+  вместе с данными игрока атомарным D1 batch.
+- Не вводить личные сведения в учебном мире. Один предыдущий снимок, лимит
+  700 КБ на снимок; не является проверкой бесконечно долгой игры.
+- Локальные тесты эмулируют D1 через SQLite и Telegram через тестовый
+  транспорт. После развертывания требуется проверка именно в Cloudflare.

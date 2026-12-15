@@ -11,7 +11,7 @@ import fs from 'node:fs';
 
 function d1(){
  const sql=new DatabaseSync(':memory:');
- return {sql,prepare(q){let args=[];return {bind(...v){args=v;return this},async run(){return {meta:{changes:Number(sql.prepare(q).run(...args).changes)}}},async first(){return sql.prepare(q).get(...args)},async all(){return {results:sql.prepare(q).all(...args)}}}}};
+ return {sql,async batch(statements){sql.exec('BEGIN');try{const out=statements.map(x=>x.runSync());sql.exec('COMMIT');return out}catch(e){sql.exec('ROLLBACK');throw e}},prepare(q){let args=[];return {bind(...v){args=v;return this},runSync(){return {meta:{changes:Number(sql.prepare(q).run(...args).changes)}}},async run(){return this.runSync()},async first(){return sql.prepare(q).get(...args)},async all(){return {results:sql.prepare(q).all(...args)}}}}};
 }
 test('secure setup; consent, profile, snapshots, isolation, deletion, and no automatic story',async()=>{
  const root='https://multiverse-living-world.sulimps5.workers.dev', DB=d1();
@@ -518,7 +518,7 @@ test('Telegram psychology diagnostic only uses synthetic NPCs and does not persi
  const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_psychology'));
   assert.match(last().text,/✅ Выбор занятия и смена приоритета целей/);
@@ -558,7 +558,7 @@ test('Telegram social diagnostics expose checks but never save synthetic relatio
  const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_social'));
   assert.equal((last().text.match(/✅/g)||[]).length,13);
@@ -608,7 +608,7 @@ test('Telegram combat diagnostic never uses live player state, AI or persistence
  const state=()=>JSON.parse(DB.sql.prepare('SELECT state FROM mlw_players_v1 WHERE telegram_id=?').get('42').state);
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_combat'));
   assert.equal((last().text.match(/✅/g)||[]).length,12);
@@ -647,7 +647,7 @@ test('Telegram development diagnostic leaves actual player data untouched',async
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_development'));
   assert.equal((last().text.match(/✅/g)||[]).length,13);
@@ -687,7 +687,7 @@ test('Telegram research diagnostic uses synthetic NPCs and never writes player s
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_research'));
   assert.equal((last().text.match(/✅/g)||[]).length,13);
@@ -724,7 +724,7 @@ test('Telegram economy diagnostic never reads actual inventory, changes player s
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_economy'));
   assert.equal((last().text.match(/✅/g)||[]).length,15);
@@ -762,7 +762,7 @@ test('Telegram politics diagnostic is synthetic and never saves faction state to
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_politics'));
   assert.equal((last().text.match(/✅/g)||[]).length,13);
@@ -803,7 +803,7 @@ test('Telegram geography diagnostic is synthetic and never saves environmental s
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_geography'));
   assert.equal((last().text.match(/✅/g)||[]).length,13);
@@ -846,7 +846,7 @@ test('Telegram storyline diagnostic never saves synthetic plots, calls AI or cha
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_storylines'));
   assert.equal((last().text.match(/✅/g)||[]).length,14);
@@ -890,7 +890,7 @@ test('Telegram world diagnostic and previews are read-only, independent of actua
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   const row=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 WHERE telegram_id=?').get('42');
   const before=row();
@@ -946,7 +946,7 @@ test('Telegram integrated diagnosis never writes player state, calls AI, or leak
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   const row=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 WHERE telegram_id=?').get('42'),before=row();
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_integration'));
@@ -994,7 +994,7 @@ test('Telegram server save diagnostic uses separate tables and cleans up without
  const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
  try{
   await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
-  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
   DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
   const before=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
   await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_saves'));
@@ -1002,5 +1002,65 @@ test('Telegram server save diagnostic uses separate tables and cleans up without
   assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER/);assert.match(last().text,/История не запущена/);
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),before);
   assert.equal(DB.sql.prepare('SELECT COUNT(*) AS n FROM mlw_save_diagnostics_v1').get().n,0);assert.equal(calls,0);
+ }finally{DB.sql.close()}
+});
+
+test('Interactive Telegram sandbox: explicit start, factual scenes, durable turns, recovery, deletion and real-player isolation',async()=>{
+ const DB=d1(),log=[];let seq=100,calls=0,failSend=false;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>{if(failSend&&method==='sendMessage')throw Error('lost Telegram delivery');log.push({method,body})};
+ const update=(text,id=42,request=++seq)=>({update_id:request,message:{from:{id},chat:{id,type:'private'},text}});
+ const run=u=>onGameUpdate(env,u,tg);
+ const msg=(text,id)=>run(update(text,id));
+ const click=(data,id=42,request=++seq)=>run({update_id:request,callback_query:{id:'q'+request,from:{id},message:{chat:{id,type:'private'}},data}});
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix)).callback_data;
+ const stored=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1').all();
+ const state=()=>JSON.parse(stored()[0].current);
+ const real=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 ORDER BY telegram_id').all();
+ try{
+  await msg('/sandbox');assert.match(last().text,/согласие/i);
+  assert.equal(real().length,0);
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('43',JSON.stringify({...original,session:'another-test'}));
+  const before=real();
+  await msg('/test осматриваюсь');assert.match(last().text,/Нет активного/);assert.equal(stored().length,0);
+  await msg('/sandbox');assert.equal(stored().length,0);const create=button('sandbox_start:');
+  await click(create);const createdRequest=seq;
+  assert.equal(state().state.simulation.turn,0);assert.match(last().text,/Учебный мир создан/);
+  assert.doesNotMatch(stored()[0].current,/PRIVATE PLAYER|another-test/);
+  const observe=update('/test осматриваюсь');
+  await run(observe);assert.match(last().text,/Тестовый ход сохранён/);
+  const first=state();assert.equal(first.state.simulation.turn,1);assert.match(first.response,/День 1 00:01/);
+  assert.equal(first.state.memory.significant_turns,1);
+  await run(observe);assert.deepEqual(state(),first);assert.ok(last().text.includes(first.response));
+  await msg('/test принимаю задание Помощь мастерской');assert.match(last().text,/Тестовый ход сохранён/);
+  const work=update('/test работаю У мастера');
+  failSend=true;await assert.rejects(()=>run(work),/lost Telegram delivery/);failSend=false;
+  const done=state();assert.equal(done.state.simulation.turn,3);assert.equal(done.state.simulation.economy.accounts.find(a=>a.owner==='player').cash,8);
+  await run(work);assert.deepEqual(state(),done);assert.ok(last().text.includes(done.response));
+  await msg('/sandbox');assert.match(last().text,/Ход: 3/);assert.match(last().text,/Средства: 8/);
+  const restore=button('sandbox_restore_offer:');
+  await msg('/menu');await msg('/continue');assert.deepEqual(state(),done);assert.match(last().text,/не запущен|недоступ/i);
+  await msg('/test неизвестное действие');assert.deepEqual(state(),done);
+  await msg('/sandbox',43);assert.match(last().text,/Подтверждения|подтверждения/);assert.equal(stored().length,1);
+  await click(restore,43);assert.match(last().text,/устарело/);
+  assert.deepEqual(real(),before);
+  // Corrupt only the artificial snapshot; previous stays valid.
+  DB.sql.prepare("UPDATE mlw_sandbox_v1 SET current='CORRUPTED'").run();
+  await msg('/sandbox');assert.match(last().text,/повреждён/);
+  await click(button('sandbox_restore_offer:'));assert.match(last().text,/Последний ход будет потерян/);
+  await click(button('sandbox_restore:'));assert.match(last().text,/снимок восстановлен/);
+  assert.equal(state().state.simulation.turn,2);assert.equal(state().revision,4);
+  await run(work);assert.equal(state().state.simulation.turn,2);
+  await msg('/test работаю У мастера');assert.equal(state().state.simulation.turn,3);
+  await msg('/sandbox');await click(button('sandbox_erase_offer:'));await click(button('sandbox_erase:'));
+  assert.equal(stored()[0].current,'');assert.equal(stored()[0].previous,null);
+  await click(create,42,createdRequest);assert.equal(stored()[0].current,''); // old button/retry cannot resurrect erased state
+  await msg('/sandbox');await click(button('sandbox_start:'));assert.equal(state().state.simulation.turn,0);
+  assert.deepEqual(real(),before);
+  await msg('/delete_data');await click(button('delete_confirm'));await click(button('delete_execute'));
+  assert.equal(stored().length,0);assert.deepEqual(real(),[before[1]]);assert.equal(calls,0);
  }finally{DB.sql.close()}
 });
