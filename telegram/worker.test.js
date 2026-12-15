@@ -1,5 +1,5 @@
 import {preflight,sheet,advisoryAI} from './preflight.js';
-import {newMemory,indexProfile,appendRecord,publicMemory,setNpcKnowledge,npcContext,recordTurn,markCheckpoint} from './memory.js';
+import {newMemory,indexProfile,appendRecord,records,publicMemory,setNpcKnowledge,npcContext,recordTurn,markCheckpoint} from './memory.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
@@ -909,5 +909,51 @@ test('Telegram world diagnostic and previews are read-only, independent of actua
   assert.match(last().text,/original-fantasy-17-late-alternate/);
   assert.ok(last().reply_markup.inline_keyboard.flat().every(b=>Buffer.byteLength(b.callback_data)<=64));
   assert.deepEqual(row(),menuBefore);assert.equal(calls,0);
+ }finally{DB.sql.close()}
+});
+
+test('Integrated synthetic world: long turns, cross-system causality, replay and snapshot checks',async()=>{
+ const {integrationDiagnostics}=await import('./integration-diagnostics.js');
+ const r=await integrationDiagnostics();
+ assert.equal(Object.keys(r.checks).length,17);
+ assert.deepEqual(Object.entries(r.checks).filter(([,v])=>!v),[]);
+ assert.equal(r.turns,25);assert.equal(r.days,9);
+});
+test('Interrupted observation does not record local news as newly discovered',async()=>{
+ const {politicsFixture}=await import('./politics-diagnostics.js');
+ const {simulateTurn}=await import('./simulation.js');
+ const s=politicsFixture();s.simulation.politics.agenda.find(a=>a.id==='news').location='a';
+ const decision=(id,due)=>({id,due,text:'Решение',kind:'decision',visibility:'player',done:false,witnesses:[],options:[{id:'a',text:'A'},{id:'b',text:'B'}]});
+ s.simulation.events.push(decision('stop-travel',4),decision('stop-observe',5));
+ const travel=simulateTurn(s,{kind:'move',destination:'b'});
+ assert.equal(travel.state.simulation.location,'a');
+ assert.equal(travel.state.simulation.politics.bulletins.length,1);
+ const chosen=simulateTurn(travel.state,{kind:'choose',option:'a'});
+ const observed=simulateTurn(chosen.state,{kind:'observe'});
+ assert.equal(observed.state.simulation.pending,'stop-observe');
+ assert.ok(!records(observed.state.memory).some(r=>r.id.startsWith('bulletin-')));
+ const resumed=simulateTurn(observed.state,{kind:'choose',option:'a'});
+ const seen=simulateTurn(resumed.state,{kind:'observe'});
+ assert.equal(records(seen.state.memory).filter(r=>r.id.startsWith('bulletin-')).length,1);
+});
+test('Telegram integrated diagnosis never writes player state, calls AI, or leaks real data',async()=>{
+ const DB=d1(),log=[];let seq=0,calls=0;
+ const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
+ const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const button=prefix=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix+'~')).callback_data;
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const original=player({memory:newMemory(),confirmed:false,profile:['PRIVATE PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  const row=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 WHERE telegram_id=?').get('42'),before=row();
+  await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_integration'));
+  assert.equal((last().text.match(/✅/g)||[]).length,17);
+  assert.match(last().text,/25 последовательных ходов; 9 игровых суток/);
+  assert.doesNotMatch(last().text,/❌|PRIVATE PLAYER/);
+  assert.match(last().text,/История не запущена/);assert.equal(calls,0);
+  assert.deepEqual(row(),before);
  }finally{DB.sql.close()}
 });

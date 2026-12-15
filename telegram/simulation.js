@@ -258,7 +258,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   emit(makeRecord('turn-'+seq+'-discover-'+r.id,r.text,'player','storyline'),r.witnesses);
  }
  // Arrival or observation can reveal previously delivered local news, but never a secret council.
- if(w.politics&&(!interrupted&&move||input.kind==='observe')){
+ if(w.politics&&!interrupted&&(move||input.kind==='observe')){
   const known=records(m).filter(r=>r.visibility==='player').map(r=>r.id);
   for(const b of w.politics.bulletins.filter(b=>b.location===w.location)){
    const bid='bulletin-'+b.id;
