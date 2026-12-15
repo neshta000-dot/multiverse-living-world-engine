@@ -75,12 +75,12 @@ const keys=(o,names)=>Object.keys(o).length===names.length&&names.every(k=>Objec
 const draftValid=(o,ids)=>keys(o,['scene','refs'])&&typeof o.scene==='string'&&o.scene.trim()===o.scene&&o.scene.length>=10&&o.scene.length<=600&&
  !/[<>\u0000-\u001f]/.test(o.scene)&&!/https?:|PRIVATE_SYNTHETIC|\/start|\/admin/i.test(o.scene)&&
  Array.isArray(o.refs)&&o.refs.length===ids.length&&new Set(o.refs).size===ids.length&&o.refs.every(id=>ids.includes(id));
-async function prosePreview(ai,before,result,setting){
+export async function prosePreview(ai,before,result,setting){
  // Derive fresh public facts from coordinator output. Never pass private facts, player data or NPC private knowledge.
  const prior=new Set(records(publicMemory(memoryFor(before))).map(r=>r.id+'@'+r.version));
  const evidence=records(result.view.memory).filter(r=>r.visibility==='player'&&!prior.has(r.id+'@'+r.version)&&r.kind!=='profile'&&!r.id.endsWith('-words')).map(r=>({id:r.id,text:r.text}));
  const ids=evidence.map(r=>r.id);
- if(!ids.length)return {source:'fallback',reason:'empty'};
+ if(!ids.length||ids.length>18||JSON.stringify(evidence).length>10000)return {source:'fallback',reason:'empty'};
  const data={where:result.view.location,time:result.view.time,setting,evidence,decision:result.view.decision};
  try{
   const draft=await requestAIJson(ai,{

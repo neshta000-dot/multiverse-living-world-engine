@@ -3,6 +3,7 @@
 // commits the next state + delivery receipt. Sandbox writes only read the player table for authorization.
 import {simulateTurn,gameTime} from './simulation.js';
 import {renderScene} from './narrative.js';
+import {sandboxAITurn} from './sandbox-ai.js';
 import {records,markCheckpoint} from './memory.js';
 const MAX=700000;
 export const SANDBOX_TABLE='mlw_sandbox_v1';
@@ -64,16 +65,16 @@ export function serverSave(db,{owner=null}={}){
    return r.meta.changes===1;
   },
   async read(id){return current(id,await row(id))},
-  async commit(id,revision,request,input){
+  async commit(id,revision,request,input,{useAI=false,ai=null,literary=false}={}){
    ensure(int(revision)&&int(request));
    const r=await row(id),old=await current(id,r);
    if(request===r.last_request)return {status:'duplicate',revision:r.revision,response:old.response};
    if(request<r.last_request||revision!==r.revision)return {status:'stale',revision:r.revision};
-   const result=simulateTurn(old.state,input,{npcVariant:0});
+   const result=owner&&useAI?await sandboxAITurn(old.state,input,ai,{literary}):simulateTurn(old.state,input,{npcVariant:0});
    if(!result.changed)return {status:'unchanged',revision:r.revision};
    // Mark a checkpoint only in the exact payload whose atomic write contains the full state.
    if(result.checkpointDue.length)result.state.memory=markCheckpoint(result.state.memory,result.checkpointDue);
-   const scene=owner?renderScene(old.state,result):'';
+   const scene=owner?(result.scene??renderScene(old.state,result)):'';
    const response=owner?(scene.length<=3600?scene:Array.from(scene).slice(0,1700).join('')+'…\n\nОткрой /sandbox для текущего состояния и решения.'):'Ход '+result.state.simulation.turn+' · '+result.view.time;
    const p=await pack(id,r.revision+1,request,result.state,response);
    const changed=await db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,previous=current,previous_checksum=checksum,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=?'+guard).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,...auth).run();

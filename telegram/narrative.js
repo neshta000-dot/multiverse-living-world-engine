@@ -6,18 +6,18 @@ import {requestAIJson} from './ai-json.js';
 
 const key=r=>r.id+'@'+r.version;
 const timeKey=t=>{const m=/^День (\d+) (\d\d):(\d\d)$/.exec(t||'');return m?Number(m[1])*1440+Number(m[2])*60+Number(m[3]):0};
-export function renderScene(before,result){
+export function sceneFacts(before,result){
  // Only use public memory and public view. No hidden records, NPC private context,
  // raw model output, profile facts, or previously narrated events enter the scene.
  const old=new Set(records(publicMemory(memoryFor(before))).map(key));
  const fresh=records(result.view.memory).filter(r=>r.visibility==='player'&&!old.has(key(r))&&r.kind!=='profile');
  fresh.sort((a,b)=>timeKey(a.game_time)-timeKey(b.game_time));
+ return fresh.filter(r=>!r.id.endsWith('-words')&&(r.kind!=='time'||result.view.decision));
+}
+export function renderScene(before,result,wording=null){
+ const fresh=sceneFacts(before,result);
  const lines=[result.view.location+' · '+result.view.time];
- for(const r of fresh){
-  if(r.id.endsWith('-words'))continue; // Do not speak on behalf of the player.
-  if(r.kind==='time'&&!result.view.decision)continue; // Time is already in the header.
-  lines.push(r.text);
- }
+ for(const [i,r] of fresh.entries())lines.push(wording?.[i]??r.text);
  if(result.view.decision){
   const d=result.view.decision;
   lines.push(d.text,...d.options.map(o=>'• '+o.text),'Какое решение принимаешь?');

@@ -1064,3 +1064,50 @@ test('Interactive Telegram sandbox: explicit start, factual scenes, durable turn
   assert.equal(stored().length,0);assert.deepEqual(real(),[before[1]]);assert.equal(calls,0);
  }finally{DB.sql.close()}
 });
+
+test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempotent persistence',async()=>{
+ const DB=d1(),log=[],calls=[];let seq=200,mode='valid';
+ const env={DB,AI:{run:async(_model,opts)=>{
+  const data=JSON.parse(opts.messages[1].content),schema=opts.response_format.json_schema.properties;
+  calls.push(data);
+  assert.doesNotMatch(JSON.stringify(data),/SECRET RAW|REAL PLAYER|telegram_id|consentAt|synthetic-server-save/);
+  if(mode==='error')throw Error('quota exceeded');
+  if(schema.candidate)return {response:mode==='invalid'?{candidate:'fabricated',story:'NOT CANON'}:{candidate:data.candidates.find(x=>x.id==='respond:2')?.id??data.candidates[0].id}};
+  if(schema.variants)return {response:mode==='invalid'?{variants:data.options.map(()=>99)}:{variants:data.options.map(o=>o.variants.length-1)}};
+  if(schema.scene)return {response:{scene:'Осмотр окрестностей завершён.',refs:data.evidence.map(x=>x.id)}};
+  if(schema.approved)return {response:{approved:mode!=='reject-draft'}};
+  throw Error('Unexpected schema');
+ }}};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const run=u=>onGameUpdate(env,u,tg),update=text=>({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const msg=text=>run(update(text));
+ const last=()=>log.filter(x=>x.method==='sendMessage').at(-1).body;
+ const click=data=>run({update_id:++seq,callback_query:{id:'c'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const snap=()=>JSON.parse(DB.sql.prepare('SELECT current FROM mlw_sandbox_v1').get().current);
+ try{
+  await msg('/start');
+  const original=player({memory:newMemory(),confirmed:false,sourceConsent:false,profile:['REAL PLAYER',...Array(7).fill(null)]});
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(original));
+  const real=DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+  await msg('/test_ai осматриваюсь');assert.equal(calls.length,0);
+  await msg('/sandbox');await click(last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith('sandbox_start:')).callback_data);
+  await msg('/test осматриваюсь');assert.equal(calls.length,0);
+  const npc=snap().state.simulation.npcs.find(n=>n.id==='n1').name;
+  const talk=update('/test_ai говорю '+npc+': «Привет! SECRET RAW»');
+  await run(talk);assert.ok(calls.length>=1);assert.match(last().text,/Здравствуй\. Чем могу помочь\?/);assert.match(last().text,/проверенные варианты/);
+  const after=snap(),count=calls.length;
+  assert.match(after.response,/Здравствуй/);assert.doesNotMatch(after.response,/SECRET RAW/);
+  assert.ok(records(after.state.memory).some(r=>r.text.includes('Здравствуй')));
+  await run(talk);assert.equal(calls.length,count);assert.deepEqual(snap(),after);
+  mode='invalid';await msg('/test_ai говорю '+npc+': «Привет! SECRET RAW»');assert.match(last().text,/ответ отклонён/);assert.doesNotMatch(last().text,/fabricated|NOT CANON/);
+  const invalidBefore=snap(),invalidCount=calls.length;
+  await msg('/test_ai неизвестное действие');assert.equal(calls.length,invalidCount);assert.deepEqual(snap(),invalidBefore);
+  await msg('/test_ai осматриваюсь');assert.match(last().text,/ответ отклонён/);assert.doesNotMatch(last().text,/NOT CANON/);
+  mode='error';await msg('/test_ai осматриваюсь');assert.match(last().text,/ИИ недоступен/);
+  mode='valid';await msg('/test_prose осматриваюсь');assert.match(last().text,/Литературный ИИ-черновик/);
+  assert.ok(!records(snap().state.memory).some(r=>r.text==='Осмотр окрестностей завершён.')); // prose never becomes a fact
+  mode='reject-draft';await msg('/test_prose осматриваюсь');assert.match(last().text,/черновик отклонён/);assert.doesNotMatch(last().text,/Литературный ИИ-черновик/);
+  assert.doesNotMatch(JSON.stringify(calls),/SECRET RAW|REAL PLAYER|telegram_id|consentAt|synthetic-server-save/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').get(),real);
+ }finally{DB.sql.close()}
+});
