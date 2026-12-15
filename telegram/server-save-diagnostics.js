@@ -114,3 +114,40 @@ export async function archiveDiagnostics(db){
  }
  return {...result,checks:{...result.checks,cleanup}};
 }
+
+// Selective archive lookup checks actual D1 reads, not just an in-memory filter.
+export async function selectiveMemoryDiagnostics(db){
+ const store=serverSave(db,{archiveThreshold:1}),id='test-'+crypto.randomUUID(),s=fixture(),table='mlw_save_diagnostic_archive_v1';
+ const entry=(i,text,visibility='player',version=1)=>({id:'lookup-'+i,version,game_time:'День 1 00:00',text,status:'observed',visibility,refs:[],kind:'event'});
+ const old=entry(0,'Первое искусственное событие 🧪'),latest=entry(0,'Подтверждённая новая версия', 'player',2);
+ s.memory.archive=[{summary:'Synthetic lookup',records:[old,...Array.from({length:420},(_,i)=>entry(i+1,'Синтетическая запись 🧪 '.repeat(70))),entry(421,'Скрытый факт','hidden'),latest]}];
+ s.memory.recent=Array.from({length:24},(_,i)=>entry(422+i,'Синтетический недавний факт'));
+ s.memory.npc_memory['probe-npc']={known_record_ids:['lookup-0','lookup-421'],last_interaction:null,obligations:[]};
+ await store.init();await store.cleanup();let result,cleanup=false;
+ try{
+  const created=await store.create(id,s);
+  const head=async()=>JSON.parse((await db.prepare('SELECT current FROM mlw_save_diagnostics_v1 WHERE test_id=?').bind(id).first()).current);
+  const before=await head(),q=[{id:'lookup-0',version:1},{id:'lookup-0'},{id:'lookup-421'},{id:'lookup-1'}];
+  const selected=await store.selectMemory(id,q,{npcId:'probe-npc'});
+  const first=await store.commit(id,0,10,{kind:'observe'}),after=await head();
+  const added=await store.selectMemory(id,[{id:'lookup-422'}]);
+  const recovered=await store.recover(id,{revision:1,request:11,confirmed:true}),restored=await head();
+  const selectedAgain=await store.selectMemory(id,q,{npcId:'probe-npc'});
+  // Corrupt the index of a disposable row. Canonical bodies remain untouched.
+  await db.prepare('UPDATE '+table+' SET data=? WHERE test_id=? AND hash=?').bind('DAMAGED INDEX',id,before.archive.index.root).run();
+  const corrupt=await rejected(()=>store.selectMemory(id,q,{npcId:'probe-npc'}));
+  const exact=await store.read(id);
+  result={totalPages:before.archive.pages,loadedPages:selected.stats.dataPages,indexPages:selected.stats.indexPages,checks:{
+   selective:created&&selected.stats.legacyPages===0&&selected.stats.dataPages>0&&selected.stats.dataPages<before.archive.pages,
+   versions:same(selected.records.slice(0,2),[old,latest]),
+   privacy:selected.records[2]===null&&selected.records[3]===null,
+   append:first.status==='committed'&&after.archive.index.root!==before.archive.index.root&&same(added.records[0],s.memory.recent[0]),
+   restore:recovered.status==='restored'&&restored.archive.index.root===before.archive.index.root&&same(selectedAgain.records,selected.records),
+   corrupt:corrupt&&same(exact.state,s)
+  }};
+ }finally{
+  const removed=await store.remove(id),remaining=await db.prepare('SELECT COUNT(*) n FROM '+table+' WHERE test_id=?').bind(id).first();
+  cleanup=removed&&remaining.n===0;
+ }
+ return {...result,checks:{...result.checks,cleanup}};
+}

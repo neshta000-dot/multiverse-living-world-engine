@@ -2550,3 +2550,67 @@ test('An older archived NPC exchange can fill the relevant context slot without 
  assert.equal(context.recent.length,3);assert.equal(context.recent[2].intent,'greeting');
  assert.doesNotMatch(JSON.stringify(context),/SECRET_RAW|FOREIGN|PRIVATE/);
 });
+
+test('Telegram selective memory diagnostic reads fewer bodies, verifies versions, NPC privacy and rollback without touching profiles',async()=>{
+ const {selectiveMemoryDiagnostics}=await import('./server-save-diagnostics.js');
+ const DB=d1(),log=[];let seq=12000;
+ const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'sel'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  const result=await selectiveMemoryDiagnostics(DB);
+  assert.ok(Object.values(result.checks).every(Boolean),JSON.stringify(result));assert.ok(result.loadedPages<result.totalPages);
+  console.log('Selective lookup metrics:',JSON.stringify(result));
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await click(button('diagnostics_selective'));
+  assert.match(log.at(-1).text,/ПРОВЕРКА ВЫБОРОЧНОЙ ПАМЯТИ/);assert.equal((log.at(-1).text.match(/✅/g)||[]).length,7);assert.doesNotMatch(log.at(-1).text,/❌/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+  assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM mlw_save_diagnostic_archive_v1').get().n,0);
+ }finally{DB.sql.close()}
+});
+
+test('Selective index supports legacy prefix, exact byte offsets, cross-page records, corruption and proof of active branch',async()=>{
+ const {serverSave}=await import('./server-save.js');
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const DB=d1(),store=serverSave(DB,{archiveThreshold:1}),id='test-'+crypto.randomUUID(),other='test-'+crypto.randomUUID(),table='mlw_save_diagnostic_archive_v1';
+ const state={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const entry=(i,text='Я😀'.repeat(640))=>({id:'indexed-'+i,version:1,game_time:'День 1 00:00',text,status:'observed',visibility:'player',refs:[],kind:'world'});
+ state.memory.archive=[{summary:'Synthetic Unicode',records:Array.from({length:500},(_,i)=>entry(i))}];
+ state.memory.recent=Array.from({length:24},(_,i)=>entry(500+i,'Recent'));
+ const head=()=>JSON.parse(DB.sql.prepare('SELECT current FROM mlw_save_diagnostics_v1 WHERE test_id=?').get(id).current);
+ const query=(key,version)=>[{id:key,...(version?{version}:{})}];
+ const checksum=async raw=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(id+'\n'+raw))),v=>v.toString(16).padStart(2,'0')).join('');
+ try{
+  await store.init();assert.ok(await store.create(id,state));assert.ok(await store.create(other,state));
+  const original=head(),catalog=JSON.parse(DB.sql.prepare('SELECT data FROM '+table+' WHERE test_id=? AND hash=?').get(id,original.archive.index.root).data);
+  const crossing=catalog.entries.find(e=>{let n=0;return catalog.pages.some(p=>{n+=p[1];return e[3]<n&&e[3]+e[4]>n})});
+  assert.ok(crossing);
+  const selected=await store.selectMemory(id,query(crossing[0]));
+  assert.deepEqual(selected.records[0],state.memory.archive[0].records.find(r=>r.id===crossing[0]));assert.equal(selected.stats.dataPages,2);
+  // A damaged unrequested body can be skipped but is still caught by full read.
+  const skipped=catalog.pages.at(-1)[0],body=DB.sql.prepare('SELECT data FROM '+table+' WHERE test_id=? AND hash=?').get(id,skipped).data;
+  DB.sql.prepare('UPDATE '+table+' SET data=? WHERE test_id=? AND hash=?').run('x',id,skipped);
+  assert.deepEqual((await store.selectMemory(id,query('indexed-0'))).records,[state.memory.archive[0].records[0]]);
+  await assert.rejects(()=>store.selectMemory(id,query('indexed-499')));
+  await assert.rejects(()=>store.read(id));
+  assert.deepEqual((await store.selectMemory(other,query('indexed-499'))).records,[state.memory.archive[0].records.at(-1)]);
+  DB.sql.prepare('UPDATE '+table+' SET data=? WHERE test_id=? AND hash=?').run(body,id,skipped);
+  // Emulate pre-index v1 exactly (same canonical event pages, four-field ref).
+  delete original.archive.index;
+  const raw=JSON.stringify(original);DB.sql.prepare('UPDATE mlw_save_diagnostics_v1 SET current=?,checksum=? WHERE test_id=?').run(raw,await checksum(raw),id);
+  DB.sql.prepare('DELETE FROM '+table+' WHERE test_id=? AND start IN (2,3)').run(id);
+  const legacy=await store.selectMemory(id,query('indexed-0'));assert.equal(legacy.stats.legacyPages,original.archive.pages);assert.equal(legacy.stats.indexPages,0);
+  assert.equal((await store.commit(id,0,10,{kind:'observe'})).status,'committed');
+  const newer=head();assert.deepEqual(newer.archive.index.base,original.archive);
+  const mixed=await store.selectMemory(id,[{id:'indexed-0'},{id:'indexed-500'}]);
+  assert.deepEqual(mixed.records,[state.memory.archive[0].records[0],state.memory.recent[0]]);assert.ok(mixed.stats.indexPages>0);
+  assert.equal((await store.recover(id,{revision:1,request:11,confirmed:true})).status,'restored');
+  assert.equal(head().archive.index,undefined);
+  const rewind=await store.selectMemory(id,query('indexed-0'));assert.equal(rewind.stats.indexPages,0);assert.deepEqual(rewind.records,legacy.records);
+  assert.equal((await store.selectMemory(id,query('does-not-exist'))).records[0],null);
+  await assert.rejects(()=>store.selectMemory(id,Array.from({length:17},()=>({id:'indexed-0'}))));
+  await store.remove(id);await store.remove(other);assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM '+table).get().n,0);
+ }finally{DB.sql.close()}
+});

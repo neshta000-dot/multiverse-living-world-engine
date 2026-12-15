@@ -8,7 +8,7 @@ import {renderContextScene,validNarrationContext} from './story-render.js';
 import {sandboxAITurn,storyPhraseOptions} from './sandbox-ai.js';
 import {runTextSequence} from './sequence.js';
 import {records,markCheckpoint} from './memory.js';
-import {SANDBOX_ARCHIVE,DIAGNOSTIC_ARCHIVE,archiveSchema,appendArchive,readArchive,validateArchiveRef} from './archive-store.js';
+import {SANDBOX_ARCHIVE,DIAGNOSTIC_ARCHIVE,archiveSchema,appendArchive,readArchive,validateArchiveRef,selectArchive} from './archive-store.js';
 const INLINE_MAX=700000, PART_BYTES=256000, ARCHIVE_THRESHOLD=4*1024*1024;
 // Operational bound for working snapshots, not the independent archive. Never discard records to meet it.
 // At most 33 part inserts in one batch; no individual value exceeds 256 KB.
@@ -67,16 +67,19 @@ async function pack(id,revision,request,state,response,narration=null,restoring=
  const snapshot=crypto.randomUUID();
  return {payload:JSON.stringify({format:FORMAT,snapshot,count:parts.length,bytes:bytes.length}),checksum,parts,snapshot,archiveWrites};
 }
-async function validatePayload(id,payload,checksum,loadArchive){
+async function validatePayload(id,payload,checksum,loadArchive,selective=false){
  ensure(typeof payload==='string'&&enc.encode(payload).length<=MAX&&await digest(id,payload)===checksum,'Snapshot checksum mismatch');
  const x=JSON.parse(payload);
  ensure(x.format==='mlw-synthetic-server-v1'&&int(x.revision)&&int(x.request,-1)&&typeof x.response==='string'&&x.response.length<=4000);
  if(x.archive!==undefined){
   validateArchiveRef(x.archive);ensure(Array.isArray(x.state?.memory?.archive)&&x.state.memory.archive.length===0);
-  x.state.memory.archive=await loadArchive(x.archive);
+  if(!selective)x.state.memory.archive=await loadArchive(x.archive);
   Object.defineProperty(x,'archiveRef',{value:x.archive,enumerable:false});delete x.archive;
  }
- validate(x.state);ensure(x.narration===undefined||validNarrationContext(x.narration,x.state),'Invalid narration context');return x;
+ if(selective){
+  ensure(x.state?.story_id==='synthetic-server-save'&&x.state.storyStatus==='active'&&x.state.consentAt==='synthetic'&&x.state.confirmed===true&&x.state.memory?.schema_version===1);
+ }else{validate(x.state);ensure(x.narration===undefined||validNarrationContext(x.narration,x.state),'Invalid narration context');}
+ return x;
 }
 export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD}={}){
  const TABLE=owner?SANDBOX_TABLE:'mlw_save_diagnostics_v1',PARTS=owner?SANDBOX_PARTS:DIAGNOSTIC_PARTS,ARCHIVE=owner?SANDBOX_ARCHIVE:DIAGNOSTIC_ARCHIVE;
@@ -86,8 +89,8 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD}={}
 
  // Pointer and full payload are bound to the same test ID. A missing,
  // reordered, oversized or tampered part cannot produce a readable snapshot.
- const unpack=async(id,pointer,checksum)=>{
-  if(!isManifest(pointer))return validatePayload(id,pointer,checksum,ref=>readArchive(db,ARCHIVE,id,ref));
+ const unpack=async(id,pointer,checksum,selective=false)=>{
+  if(!isManifest(pointer))return validatePayload(id,pointer,checksum,ref=>readArchive(db,ARCHIVE,id,ref),selective);
   ensure(pointer.length<=1024,'Invalid snapshot manifest');
   const m=JSON.parse(pointer);
   ensure(m.format===FORMAT&&Object.keys(m).length===4&&/^[a-f0-9-]{36}$/.test(m.snapshot)&&int(m.count,1)&&m.count<=Math.ceil(MAX/(PART_BYTES-3))&&int(m.bytes,INLINE_MAX+1)&&m.bytes<=MAX,'Invalid snapshot manifest');
@@ -99,7 +102,7 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD}={}
    const n=enc.encode(r.data).length;ensure(n>0&&n<=PART_BYTES,'Invalid snapshot part size');size+=n;
   }
   ensure(size===m.bytes,'Snapshot part size mismatch');
-  return validatePayload(id,rows.map(r=>r.data).join(''),checksum,ref=>readArchive(db,ARCHIVE,id,ref));
+  return validatePayload(id,rows.map(r=>r.data).join(''),checksum,ref=>readArchive(db,ARCHIVE,id,ref),selective);
  };
  const garbage=id=>db.prepare('DELETE FROM '+PARTS+' WHERE test_id=? AND NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+PARTS+'.test_id AND (head.current='+PARTS+'.manifest OR head.previous='+PARTS+'.manifest))').bind(id);
  // The compare-and-swap head is written first inside the transaction.
@@ -145,6 +148,28 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD}={}
    return (await persist(id,stmt,p)).meta.changes===1;
   },
   async read(id){return current(id,await row(id))},
+  // Read-only isolated diagnostic API. No player/sandbox reads, writes, AI
+  // calls or scene advancement. This is not a full integrity audit.
+  async selectMemory(id,queries,{npcId=null}={}){
+   ensure(!owner&&Array.isArray(queries)&&queries.length<=16&&queries.every(q=>q&&typeof q.id==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(q.id)&&(q.version===undefined||int(q.version,1))));
+   ensure(npcId===null||typeof npcId==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(npcId));
+   const r=await row(id);ensure(r,'Snapshot missing');
+   const x=await unpack(id,r.current,r.checksum,true);
+   ensure(x.revision===r.revision&&x.request===r.last_request,'Snapshot metadata mismatch');
+   const m=x.state.memory,known=npcId===null?null:new Set(Object.hasOwn(m.npc_memory,npcId)?m.npc_memory[npcId].known_record_ids:[]);
+   const allowed=queries.filter(q=>!known||known.has(q.id));
+   const selected=x.archiveRef?await selectArchive(db,ARCHIVE,id,x.archiveRef,allowed):{records:allowed.map(()=>null),stats:{indexPages:0,dataPages:0,legacyPages:0,bodyBytes:0}};
+   const working=records(m);
+   const result=allowed.map((q,i)=>{
+    let best=selected.records[i];
+    for(const rec of working)if(rec.id===q.id&&rec.visibility==='player'&&(q.version===undefined||rec.version===q.version)&&(!best||rec.version>best.version))best=rec;
+    return best;
+   });
+   // Do not expose references to unknown or hidden records. Keep identity,
+   // version and confirmed content intact for allowed records.
+   const visibleIds=new Set(result.filter(Boolean).map(rec=>rec.id));
+   return {records:queries.map(q=>{const i=allowed.indexOf(q),rec=i<0?null:result[i];return rec?{...rec,refs:rec.refs.filter(key=>visibleIds.has(key))}:null}),stats:selected.stats,revision:x.revision};
+  },
   async commit(id,revision,request,input,{useAI=false,ai=null,literary=false,clean=false,modeRequest=null,modeType=1}={}){
    ensure(int(revision)&&int(request));
    const r=await row(id),old=await current(id,r);
