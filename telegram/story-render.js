@@ -16,18 +16,15 @@ function joinDialogue(reply,cue){
  }).join('. ');
  return [first+' '+normalized,...lines].join('\n');
 }
-export function renderCleanScene(before,result,facts,wording){
- const lines=[result.view.location+' · '+result.view.time];
- // The confirmed visibility cue already conveys darkness: avoid restating
- // the same environmental condition, but retain the separate temperature.
- const darkCue=facts.some(r=>r.kind==='perception'&&r.id.endsWith('-perception')&&r.text.includes('В темноте различать детали окружения труднее.'));
- const atmosphere=sceneAtmosphere(result.view).filter(s=>!(darkCue&&s==='Сейчас тёмное время суток.')).map(s=>
-  s==='Сейчас тёмное время суток.'?'Сейчас темно.':s==='Сейчас светлое время суток.'?'Сейчас светло.':s.replace(/^Температура воздуха: /u,'Температура воздуха — '));
- if(atmosphere.length)lines.push(atmosphere.join(' '));
+const darkness='В темноте различать детали окружения труднее.';
+const darkCue=r=>r.kind==='perception'&&r.id.endsWith('-perception')&&r.text.includes(darkness);
+const atmosphereText=s=>s==='Сейчас тёмное время суток.'?'Сейчас темно.':s==='Сейчас светлое время суток.'?'Сейчас светло.':s.replace(/^Температура воздуха: /u,'Температура воздуха — ');
+function appendFacts(lines,facts,wording,select=(r,text)=>text){
  let env=[];
  const flush=()=>{if(env.length){lines.push(env.join(' '));env=[]}};
  for(let i=0;i<facts.length;i++){
-  const r=facts[i],text=wording?.[i]??r.text,next=facts[i+1];
+  const r=facts[i],text=select(r,wording?.[i]??r.text),next=facts[i+1];
+  if(text===null)continue;
   if(environment(r)){env.push(text);continue}
   flush();
   if(r.kind==='dialogue'&&r.id.endsWith('-reply')&&next?.kind==='perception'&&next.id.endsWith('-nonverbal')&&next.refs.includes(r.id)){
@@ -37,9 +34,73 @@ export function renderCleanScene(before,result,facts,wording){
   lines.push(text);
  }
  flush();
- if(!facts.length&&result.state.simulation.minute>before.simulation.minute)lines.push('Прошло '+(result.state.simulation.minute-before.simulation.minute)+' мин. игрового времени.');
- const d=result.view.decision;
+}
+function appendPrompt(lines,view){
+ const d=view.decision;
  if(d)lines.push(d.text,...d.options.map(o=>'• '+o.text),'Какое решение принимаешь?');
  else lines.push('Что делаешь дальше?');
+}
+export function renderCleanScene(before,result,facts,wording){
+ const lines=[result.view.location+' · '+result.view.time];
+ const atmosphere=sceneAtmosphere(result.view).filter(s=>!(facts.some(darkCue)&&s==='Сейчас тёмное время суток.')).map(atmosphereText);
+ if(atmosphere.length)lines.push(atmosphere.join(' '));
+ appendFacts(lines,facts,wording);
+ if(!facts.length&&result.state.simulation.minute>before.simulation.minute)lines.push('Прошло '+(result.state.simulation.minute-before.simulation.minute)+' мин. игрового времени.');
+ appendPrompt(lines,result.view);
+ return lines.join('\n\n');
+}
+
+// A single narrative for one explicit bounded request, never a new game turn.
+// Keep distinct canonical events even if their words match. Suppress only
+// unchanged local environmental observations, never dialogue or choices.
+const minuteWord=n=>n%100>=11&&n%100<=14?'минут':n%10===1?'минута':n%10>=2&&n%10<=4?'минуты':'минут';
+export function renderContinuousScene(initialView,frames,{requested=frames.length,reason=''}={}){
+ if(!frames.length)throw Error('Empty continuous scene');
+ const end=frames.at(-1).result.view;
+ const place=initialView.location===end.location?end.location:initialView.location+' → '+end.location;
+ const time=initialView.time===end.time?end.time:initialView.time+' → '+end.time;
+ const lines=[place+' · '+time];
+ let lastLocation,lastAtmosphere=[],localSignature,lastNature,lastPerception,lastObservationLocation;
+ for(const {before,result,facts,wording,input} of frames){
+  const location=result.state.simulation.location,g=result.view.geography;
+  const same=location===lastLocation;
+  const signature=JSON.stringify([g?.calendar?.daylight,g?.weather?.name,g?.terrain]);
+  if(!same||signature!==localSignature){lastNature=undefined;lastPerception=undefined}
+  if(!same)lastObservationLocation=undefined;
+  const atmosphere=sceneAtmosphere(result.view);
+  const freshAtmosphere=atmosphere.filter(s=>(!same||!lastAtmosphere.includes(s))&&!(facts.some(darkCue)&&s==='Сейчас тёмное время суток.')).map(atmosphereText);
+  // For arrivals, place local conditions after the confirmed arrival, not
+  // before the route event. For stationary actions use the current conditions.
+  if(freshAtmosphere.length&&same)lines.push(freshAtmosphere.join(' '));
+  if(freshAtmosphere.length&&lastLocation===undefined&&before.simulation.location===location)lines.push(freshAtmosphere.join(' '));
+  const countBefore=lines.length;
+  appendFacts(lines,facts,wording,(r,text)=>{
+   if(r.kind==='world'&&r.id.endsWith('-nature')){
+    if(lastNature===r.text)return null;
+    lastNature=r.text;
+   }
+   if(r.kind==='perception'&&r.id.endsWith('-perception')){
+    if(lastPerception===r.text)return null;
+    lastPerception=r.text;
+    // A preceding wait may already have described the same darkness. Keep
+    // any additional sensory sentences from the new observation.
+    if(same&&lastAtmosphere.includes('Сейчас тёмное время суток.')&&g?.calendar?.daylight===false&&darkCue(r)&&text.startsWith(darkness)){
+     return text.slice(darkness.length).trim()||null;
+    }
+   }
+   if(r.kind==='location'&&r.id.endsWith('-observation')&&r.text==='Осмотр местности завершён.'){
+    const repeated=lastObservationLocation===location;
+    lastObservationLocation=location;
+    if(repeated)return 'Ты снова осматриваешь окрестности.';
+   }
+   return text;
+  });
+  if(freshAtmosphere.length&&!same&&before.simulation.location!==location)lines.push(freshAtmosphere.join(' '));
+  const elapsed=result.state.simulation.minute-before.simulation.minute;
+  if(elapsed>0&&(input.kind==='wait'||lines.length===countBefore))lines.push('Проходит '+elapsed+' '+minuteWord(elapsed)+'.');
+  lastLocation=location;lastAtmosphere=atmosphere;localSignature=signature;
+ }
+ if(reason)lines.push('Обработано '+frames.length+' из '+requested+' действий. Остальные действия не выполнены. '+reason);
+ appendPrompt(lines,end);
  return lines.join('\n\n');
 }

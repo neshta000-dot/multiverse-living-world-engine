@@ -1476,7 +1476,7 @@ test('Explicit sequences re-resolve each step, stop before decisions and never a
  const r=await runTextSequence(s,['осматриваюсь','иду в архив','выбираю 2']);
  assert.equal(r.state.simulation.pending,'e3');assert.equal(r.state.simulation.minute,8);
  assert.equal(r.state.simulation.location,'a');assert.equal(r.state.simulation.turn,2);
- assert.match(r.scene,/Обработано шагов: 2 из 3/);assert.match(r.scene,/отдельное решение/);
+ assert.match(r.scene,/Обработано 2 из 3 действий/);assert.match(r.scene,/отдельное решение/);
  assert.ok(r.scene.endsWith('Какое решение принимаешь?'));assert.doesNotMatch(r.scene,/Что делаешь дальше\?/);
  const blocked=await runTextSequence(r.state,['выбираю 2','осматриваюсь']);
  assert.equal(blocked.changed,false);assert.equal(blocked.state,r.state);
@@ -1526,7 +1526,7 @@ test('Telegram AI text mode requires consent, guards raw speech, atomically save
   await click(confirm);const confirmRequest=seq;assert.equal(mode().enabled,2);assert.deepEqual(row(),initial);
   await msg('Где я?');assert.equal(calls.length,0);assert.deepEqual(row(),initial);
   const chain=update('Осматриваюсь, затем жду пять минут');await run(chain);
-  const saved=row(),after=snap();assert.match(last().text,/Обработано шагов: 2 из 2/);
+  const saved=row(),after=snap();assert.doesNotMatch(last().text,/Обработано шагов|Шаг [12]|Обработано 2 из 2/);assert.match(last().text,/Проходит 5 минут/);
   assert.equal(after.state.simulation.turn,2);assert.equal(after.state.simulation.minute,6);
   assert.equal(after.revision,1);assert.equal(saved.previous,initial.current);
   assert.ok(calls.length>0);const called=calls.length;
@@ -1559,4 +1559,66 @@ test('Telegram AI text mode requires consent, guards raw speech, atomically save
   assert.match(last().text,/Ход не записан/);
   assert.deepEqual(real(),original);
  }finally{DB.sql.close()}
+});
+
+test('Continuous literary sequence suppresses unchanged surroundings but retains time, actual observation and memory',async()=>{
+ const {compileWorld,generateWorld}=await import('./worlds.js');
+ const {runTextSequence}=await import('./sequence.js');
+ const s={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'fantasy',era:'late',timeline:'canonical'}))};
+ const original=JSON.stringify(s);
+ const count=(text,re)=>(text.match(re)||[]).length;
+ let calls=0;
+ const ai={run:async(_m,o)=>{
+  calls++;const data=JSON.parse(o.messages[1].content);
+  assert.ok(data.options);
+  return {response:{variants:data.options.map(x=>x.variants.length-1)}};
+ }};
+ const sequence=await runTextSequence(s,['осматриваюсь','жду пять минут'],{useAI:true,ai});
+ assert.equal(sequence.state.simulation.turn,2);assert.equal(sequence.state.simulation.minute,6);
+ assert.equal(calls,1);assert.match(sequence.scene,/Ты завершаешь осмотр местности/);
+ assert.match(sequence.scene,/День 1 00:00 → День 1 00:06/);
+ assert.match(sequence.scene,/Проходит 5 минут\./);
+ assert.equal(count(sequence.scene,/Температура воздуха/g),1);
+ assert.equal(count(sequence.scene,/темноте|Сейчас темно/gi),1);
+ assert.equal(count(sequence.scene,/Что делаешь дальше\?/g),1);
+ assert.doesNotMatch(sequence.scene,/Обработано шагов|Шаг [123]|ИИ-черновик/);
+ const repeated=await runTextSequence(s,['осматриваюсь','осматриваюсь','осматриваюсь']);
+ assert.equal(repeated.state.simulation.turn,3);
+ assert.equal(count(repeated.scene,/На равнине ясно/g),1);
+ assert.equal(count(repeated.scene,/Ты снова осматриваешь окрестности/g),2);
+ assert.equal(count(repeated.scene,/темноте|Сейчас темно/gi),1);
+ assert.equal(records(repeated.state.memory).filter(x=>x.id.endsWith('-observation')).length,3);
+ assert.equal(records(repeated.state.memory).filter(x=>x.id.endsWith('-nature')).length,3);
+ const reverse=await runTextSequence(s,['жду пять минут','осматриваюсь']);
+ assert.equal(count(reverse.scene,/темноте|Сейчас темно/gi),1);
+ assert.equal(JSON.stringify(s),original);
+});
+
+test('Continuous narrative keeps repeated genuine events, changed conditions, exact decisions and hidden facts isolated',async()=>{
+ const {diagnosticFixture}=await import('./simulation.js');
+ const {runTextSequence}=await import('./sequence.js');
+ const {renderContinuousScene}=await import('./story-render.js');
+ const s=diagnosticFixture();s.story_id='synthetic-server-save';
+ s.simulation.events=[{id:'bell1',due:2,text:'Прозвучал колокол.',kind:'world',visibility:'player',done:false,witnesses:[]},{id:'bell2',due:4,text:'Прозвучал колокол.',kind:'world',visibility:'player',done:false,witnesses:[]},{id:'private',due:3,text:'PRIVATE_SYNTHETIC',kind:'world',visibility:'hidden',done:false,witnesses:[]}];
+ const r=await runTextSequence(s,['жду две минуты','жду две минуты']);
+ assert.equal((r.scene.match(/Прозвучал колокол\./g)||[]).length,2);
+ assert.doesNotMatch(r.scene,/PRIVATE_SYNTHETIC/);
+ assert.equal(r.state.simulation.minute,4);
+ const f=(location,minute,daylight,temp,weather,terrain,cue,decision=null)=>{
+  const view={location,time:'День 1 00:0'+minute,geography:{calendar:{daylight},weather:{temperature:temp,name:weather},terrain},decision};
+  const result={view,state:{simulation:{location,minute}}};
+  const facts=[{id:'turn-'+minute+'-nature',kind:'world',text:'Погода: '+weather+'. Местность: '+terrain+'.'},{id:'turn-'+minute+'-perception',kind:'perception',text:cue}];
+  return {before:{simulation:{location:minute===3?'A':location,minute:minute-1}},result,facts,wording:facts.map(x=>x.text),input:{kind:'observe'}};
+ };
+ const choice={text:'Нужно решить.',options:[{id:'a',text:'Ждать'},{id:'b',text:'Вернуться'}]};
+ const scene=renderContinuousScene({location:'A',time:'День 1 00:00'},[
+  f('A',1,false,16,'Ясно','Равнина','В темноте различать детали окружения труднее.'),
+  f('A',2,true,18,'Дождь','Равнина','Слышен шум дождя.'),
+  f('B',3,true,18,'Дождь','Лес','Слышен шум дождя.',choice)
+ ]);
+ assert.match(scene,/A → B/);assert.match(scene,/16 °C/);assert.equal((scene.match(/18 °C/g)||[]).length,2);
+ assert.match(scene,/Сейчас светло/);assert.match(scene,/Местность: Лес/);
+ assert.equal((scene.match(/Слышен шум дождя\./g)||[]).length,2);
+ assert.ok(scene.endsWith('Какое решение принимаешь?'));assert.match(scene,/• Ждать[\s\S]*• Вернуться/);
+ assert.doesNotMatch(scene,/Что делаешь дальше\?/);
 });

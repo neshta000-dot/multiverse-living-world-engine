@@ -121,7 +121,7 @@ export async function sandboxAITurn(state,input,ai,{literary=false,clean=false}=
  // approved facts. Unknown record shapes remain verbatim; no fact is dropped.
  if(clean){
   if(!wording)wording=facts.map(r=>storyPhraseOptions(r)[0]);
-  return {...result,scene:renderCleanScene(state,result,facts,wording),dialogue,prose};
+  return {...result,scene:renderCleanScene(state,result,facts,wording),sceneWording:wording,dialogue,prose};
  }
  if(literary)wording=facts.map(r=>phraseOptions(r).at(-1));
  let scene=renderScene(state,result,wording);
