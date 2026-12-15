@@ -8,7 +8,7 @@ import {parseFreeAction} from './dynamic.js';
 import {parseTextIntent,parseTextSequence,sequenceStep} from './intent.js';
 const back=[['0. Главное меню','menu']];
 const nav=[['Состояние полигона','sandbox_view'],...back];
-const conversationHelp=' Диалоги: «Говорю ИМЯ: обещаю поговорить позже», «Говорю ИМЯ: продолжим разговор», «Говорю ИМЯ: давай встретимся здесь через пять минут», «Говорю ИМЯ: о чём мы договорились?», «Говорю ИМЯ: я пришёл на встречу» или «Говорю ИМЯ: отменяю встречу». Можно спросить «ты мне доверяешь?», сказать «не буду выполнять обещание», «прости за нарушенное обещание» или «давай помиримся». NPC может отказаться; используй имя доступного собеседника.';
+const conversationHelp=' Диалоги: «Говорю ИМЯ: обещаю поговорить позже», «Говорю ИМЯ: продолжим разговор», «Говорю ИМЯ: давай встретимся здесь через пять минут», «Говорю ИМЯ: о чём мы договорились?», «Говорю ИМЯ: я пришёл на встречу» или «Говорю ИМЯ: отменяю встречу». Можно спросить «ты мне доверяешь?», сказать «не буду выполнять обещание», «прости за нарушенное обещание» или «давай помиримся». Отношения: «давай дружить», «мы друзья?», «давай встречаться», «согласен на романтические отношения», «не хочу романтических отношений», «не хочу дружить», «готов обсуждать отношения». Учебному персонажу 25 лет (это не возраст пользователя). NPC вправе отказать; используй имя доступного собеседника.';
 const banner='🧪 ИГРОВОЙ ПОЛИГОН · Искусственный персонаж\n\n';
 const notice='Личная история не запускается. Не вводи личные данные. Тестовые ходы сохраняются отдельно в D1. /test — без ИИ. /test_ai — добровольная проверка ИИ на текущем учебном ходе: Workers AI получает только факты искусственного мира, варианты фраз, категории текущего и до трёх прошлых обращений к этому NPC, его разрешённые прошлые реплики и открытые условия сцены; твой текст и личная анкета не передаются. /test_prose — диагностический литературный черновик ИИ с модельной проверкой (не канон). /test_story — единая сцена с разрешёнными формулировками и репликами ИИ, без отдельного черновика и технического отчёта.';
 async function key(id,session){
@@ -44,7 +44,7 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
   if(action.startsWith('sandbox_start:')&&Number(action.slice(14))===(meta?.revision??-1)){
    if(!Number.isSafeInteger(request)||request<0)return text('Некорректный запрос.');
    if(!await store.create(sid,fixture(),request))return text('Запрос устарел. Открой /sandbox.');
-   return text('Учебный мир создан и сохранён. Игровое время: День 1 00:00.\nНачни с /test осматриваюсь.\n'+notice);
+   return text('Учебный мир создан и сохранён. Игровое время: День 1 00:00. Учебный персонаж: 25 лет.\nНачни с /test осматриваюсь.\n'+notice);
   }
   if(action==='sandbox_view')return start();
   return text('Нет активного полигона. Открой /sandbox и подтверди создание.');
@@ -87,7 +87,7 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
  const quests=v.storylines?.map(q=>q.title+' — '+q.status).join('\n')||'Нет известных заданий';
  const ordinary=action==='sandbox_turn_text';
  const choice=v.decision?'\n\n'+v.decision.text+'\n'+v.decision.options.map((o,i)=>'• '+(ordinary?(i+1)+'. ':'/test ')+o.text).join('\n'):'';
- if(action==='sandbox_view')return text('Учебный мир: '+v.world.name+'\n'+v.location+' · '+v.time+'\nХод: '+saved.state.simulation.turn+' · Ревизия: '+saved.revision+'\nСредства: '+v.economy.cash+' '+v.economy.currency+'\nИнвентарь: '+items+'\nЗадания: '+quests+(saved.response?'\n\nПоследняя сохранённая сцена:\n'+saved.response:'')+'\n\nСвободный ввод: '+(mode?.enabled===2?'С ИИ':mode?.enabled===1?'Без ИИ':'Выключен')+'\nСвободные действия: /test осматриваюсь, /test жду 5 минут, /test исследую окрестности. ИИ: /test_ai осматриваюсь. Черновик: /test_prose осматриваюсь. Игровая сцена: /test_story осматриваюсь.\n'+notice+choice,buttons);
+ if(action==='sandbox_view')return text('Учебный мир: '+v.world.name+'\nУчебный персонаж: 25 лет.\n'+v.location+' · '+v.time+'\nХод: '+saved.state.simulation.turn+' · Ревизия: '+saved.revision+'\nСредства: '+v.economy.cash+' '+v.economy.currency+'\nИнвентарь: '+items+'\nЗадания: '+quests+(saved.response?'\n\nПоследняя сохранённая сцена:\n'+saved.response:'')+'\n\nСвободный ввод: '+(mode?.enabled===2?'С ИИ':mode?.enabled===1?'Без ИИ':'Выключен')+'\nСвободные действия: /test осматриваюсь, /test жду 5 минут, /test исследую окрестности. ИИ: /test_ai осматриваюсь. Черновик: /test_prose осматриваюсь. Игровая сцена: /test_story осматриваюсь.\n'+notice+choice,buttons);
  if(!['sandbox_turn','sandbox_turn_ai','sandbox_turn_prose','sandbox_turn_story','sandbox_turn_text'].includes(action))return text('Открой /sandbox.',buttons);
  if(!Number.isSafeInteger(request)||request<0||request<saved.request)return text('Запрос устарел. Открой /sandbox.',buttons);
  if(ordinary&&(![1,2].includes(mode?.enabled)||request<=mode.request))return text('Свободный ввод выключен или запрос устарел.',nav);

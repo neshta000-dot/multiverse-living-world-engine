@@ -27,12 +27,23 @@ export function rankGoals(n){
  }).sort((a,b)=>b.score-a.score|| (a.id<b.id?-1:a.id>b.id?1:0));
 }
 export function refreshGoal(n){if(n.psychology)n.psychology.activeGoal=rankGoals(n)[0].id;}
-export function advancePsychology(w,to){
+export function advancePsychology(w,to,{dailyRest=false}={}){
  ensure(int(to,w.minute,10000000));
  const dt=to-w.minute;
  for(const n of w.npcs){
   const p=n.psychology;if(!p)continue;
-  p.fatigue=clamp(p.fatigue+dt*(n.transit?2:1));
+  // The tutorial world has a deterministic daily recovery window for
+  // non-travelling NPCs. Split at boundaries so duration batching cannot
+  // change fatigue. Other simulation fixtures keep their authored routines.
+  if(dailyRest&&!n.transit){
+   let t=w.minute;
+   while(t<to){
+    const clock=t%1440,rest=clock<420||clock>=1260;
+    const boundary=clock<420?420:clock<1260?1260:1440;
+    const end=Math.min(to,t+boundary-clock);
+    p.fatigue=clamp(p.fatigue+(end-t)*(rest?-2:1));t=end;
+   }
+  }else p.fatigue=clamp(p.fatigue+dt*(n.transit?2:1));
   p.socialNeed=clamp(p.socialNeed+dt);
   refreshGoal(n);
  }

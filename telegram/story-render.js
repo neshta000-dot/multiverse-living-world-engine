@@ -42,6 +42,7 @@ function appendFacts(lines,facts,wording,select=(r,text)=>text){
    const prior=facts.slice(0,i).find(p=>p.kind==='dialogue'&&p.id.endsWith('-reply')&&r.refs.includes(p.id));
    if(prior&&(r.text.includes(': услышано обещание игрока продолжить разговор позже.')&&prior.text.endsWith('— Хорошо. Буду помнить об этом.')||
      r.text.includes(': обещание продолжить разговор выполнено.')&&prior.text.endsWith('— Слово сдержано. Продолжим.')||
+     r.text.includes(': игрок явно отказался от данного обещания.')&&prior.text.endsWith('— Жаль. Теперь на твоё обещание нельзя рассчитывать.')||
      r.text.includes(': встреча отменена по обращению игрока.')&&prior.text.endsWith('— Понял. Тогда отменяем встречу.')||
      /^Встреча с .+ состоялась\.$/u.test(r.text)&&prior.text.endsWith('— Хорошо, мы встретились. О чём поговорим?')||
      /: согласована встреча — (День \d+ \d\d:\d\d)\.$/u.exec(r.text)?.[1]&&prior.text.endsWith('— Договорились. Встретимся здесь: '+/: согласована встреча — (День \d+ \d\d:\d\d)\.$/u.exec(r.text)[1]+'.')))continue;

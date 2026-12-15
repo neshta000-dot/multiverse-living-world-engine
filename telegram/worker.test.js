@@ -1913,3 +1913,115 @@ test('Emotional NPC Telegram path saves consequences and rollback; clean scenes 
   assert.equal(before.state.simulation.npcs[0].relations.trust,5);assert.deepEqual(real(),original);
  }finally{DB.sql.close()}
 });
+
+test('Synthetic relationship lifecycle: earned friendship, adult mutual consent, initiative, boundaries, archive and no inferred player feelings',async()=>{
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const {newSocial}=await import('./social.js');
+ const {bondHistory}=await import('./player-bonds.js');
+ const {sceneFacts}=await import('./narrative.js');
+ const base=diagnosticFixture();base.story_id='synthetic-server-save';base.simulation.events=[];
+ Object.assign(base.simulation.npcs[0],{name:'Мира',temperament:'outgoing',social:newSocial(32)});
+ Object.assign(base.simulation.npcs[1],{name:'Тар',location:'a',temperament:'outgoing',social:newSocial(29)});
+ const original=JSON.stringify(base);
+ let s=base;
+ const n=()=>s.simulation.npcs[0],h=()=>bondHistory(s.memory,n());
+ function step(input,options={}){
+  const r=simulateTurn(s,input,{npcVariant:0,...options});
+  const line=sceneFacts(s,r).map(x=>x.text).join('\n');s=r.state;return line;
+ }
+ const say=(words,npc='n1',options={})=>step({kind:'talk',npc,words},options);
+ const wait=(minutes=1440)=>step({kind:'wait',minutes});
+ const keep=()=>{say('Обещаю поговорить позже');say('Продолжим разговор')};
+ assert.match(say('Давай дружить'),/узнать тебя/);
+ assert.match(say('Давай встречаться'),/пока не готов/);
+ assert.match(say('Согласен на романтические отношения'),/нет действующего предложения/);
+ keep();wait();keep();
+ assert.match(say('Давай дружить'),/давай дружить/);assert.ok(h().friend);
+ assert.match(say('Мы друзья?'),/считаю тебя другом/);
+ assert.match(say('Мы друзья?','n2'),/пока знакомые/);
+ assert.match(say('Давай встречаться'),/пока не готов/);
+ for(let i=0;i<3;i++){wait();keep();}
+ const ready=structuredClone(s);
+ assert.ok(!h().partner&&!h().offer);
+ const paused=simulateTurn(s,{kind:'pause'});assert.deepEqual(paused.state,s);
+ const away=structuredClone(ready);away.simulation.npcs[0].location='b';
+ assert.ok(!records(simulateTurn(away,{kind:'wait',minutes:1}).state.memory).some(r=>r.kind==='initiative'));
+ const young=structuredClone(ready);young.simulation.npcs[0].social.age=17;
+ const denied=simulateTurn(young,{kind:'talk',npc:'n1',words:'Давай встречаться'});
+ assert.match(sceneFacts(young,denied).map(r=>r.text).join('\n'),/недоступны/);
+ assert.ok(!bondHistory(denied.state.memory,denied.state.simulation.npcs[0]).partner);
+ assert.match(wait(1),/Хочешь попробовать романтические отношения/);
+ assert.ok(h().offer&&!h().partner);
+ const proposed=structuredClone(s);
+ assert.doesNotMatch(wait(1),/Хочешь попробовать/);
+ assert.match(say('Согласен на романтические отношения'),/тоже этого хочу/);assert.ok(h().partner);
+ assert.match(say('Как наши отношения?'),/договорились быть вместе/);
+ const beforeEnd=structuredClone(s);
+ say('Давай расстанемся','n1',{npcChoice:'observe'});
+ assert.ok(h().closed&&!h().partner);
+ assert.doesNotMatch(wait(1),/Хочешь попробовать/);
+ assert.match(say('Давай встречаться'),/обозначил границу/);
+ say('Готов обсуждать отношения');assert.ok(!h().closed&&!h().partner);
+ s=proposed;wait();wait(1);assert.match(say('Согласна на романтические отношения'),/нет действующего предложения/);
+ assert.ok(!h().partner);
+ s=beforeEnd;
+ s.memory.archive.push({summary:'hidden',records:s.memory.hidden_records.splice(0)});
+ assert.ok(h().partner);assert.ok(!records(publicMemory(s.memory)).some(r=>r.kind==='bond'));
+ for(let i=0;i<3;i++){say('Обещаю поговорить позже');say('Не буду выполнять обещание');}
+ assert.match(wait(1),/не хочу продолжать романтические отношения/);assert.ok(h().npcClosed&&!h().partner);
+ assert.match(say('Готов обсуждать отношения'),/не возобновлять/);
+ assert.equal(JSON.stringify(base),original);
+ const real=structuredClone(ready);real.story_id='real-story';
+ const ignored=simulateTurn(real,{kind:'talk',npc:'n1',words:'Давай встречаться'});
+ assert.equal(bondHistory(ignored.state.memory,ignored.state.simulation.npcs[0]).history.length,bondHistory(real.memory,real.simulation.npcs[0]).history.length);
+});
+
+test('Telegram relationship dialogue through AI test mode, multiday fatigue recovery, mutual consent and rollback in synthetic D1 only',async()=>{
+ const {bondHistory}=await import('./player-bonds.js');
+ const DB=d1(),log=[],calls=[];let seq=2400;
+ const AI={run:async(_m,o)=>{
+  const data=JSON.parse(o.messages[1].content);calls.push(data);
+  if(data.candidates)return {response:{candidate:data.candidates.find(c=>c.action===data.preferred)?.id??data.candidates[0].id}};
+  return {response:{variants:[]}};
+ }};
+ const run=u=>onGameUpdate({DB,AI},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>{const id=++seq;return run({update_id:id,callback_query:{id:'b'+id,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
+ const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p)).callback_data;
+ const snap=()=>JSON.parse(DB.sql.prepare('SELECT current FROM mlw_sandbox_v1').get().current);
+ const real=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1').get();
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run('42',JSON.stringify(player({sourceConsent:false,confirmed:false,profile:['REAL PROFILE',...Array(7).fill(null)],memory:newMemory()})));
+  const original=real();
+  await msg('/sandbox');await click(button('sandbox_start:'));await msg('/sandbox');await click(button('sandbox_ai_offer:'));await click(button('sandbox_ai_enter:'));
+  const name=snap().state.simulation.npcs[0].name,say=t=>msg('Говорю '+name+': '+t);
+  const h=()=>{const s=snap().state;return bondHistory(s.memory,s.simulation.npcs[0])};
+  const keep=async()=>{await say('Обещаю поговорить позже');assert.match(last().text,/Буду помнить/);await say('Продолжим разговор');assert.match(last().text,/Слово сдержано/)};
+  await say('Давай встречаться');assert.match(last().text,/пока не готов/);
+  await keep();await msg('Жду 24 часа');await keep();
+  await say('Давай дружить');assert.ok(h().friend);assert.match(last().text,/давай дружить/);
+  for(let i=0;i<3;i++){await msg('Жду 24 часа');await keep()}
+  await msg('Жду 1 минуту');
+  assert.match(last().text,/Хочешь попробовать романтические отношения/);assert.ok(h().offer&&!h().partner);
+  const before=snap();
+  await say('Согласен на романтические отношения');assert.ok(h().partner);assert.match(last().text,/тоже этого хочу/);
+  await msg('/sandbox');await click(button('sandbox_restore_offer:'));await click(button('sandbox_restore:'));
+  assert.deepEqual(snap().state,before.state);assert.ok(h().offer&&!h().partner);
+  await msg('/sandbox');await click(button('sandbox_text_enter:'));
+  await say('Не хочу романтических отношений');assert.ok(h().closed&&!h().partner);
+  await msg('Жду 1 минуту');assert.doesNotMatch(last().text,/Хочешь попробовать/);
+  assert.doesNotMatch(JSON.stringify(calls),/REAL PROFILE|kind":"bond"|bond-proposal|known_record_ids|Подтверждено взаимное согласие/);
+  assert.deepEqual(real(),original);
+ }finally{DB.sql.close()}
+});
+
+test('Synthetic daily fatigue recovery is independent of time batching; real fixture retains original model',async()=>{
+ const {advancePsychology,refreshGoal}=await import('./psychology.js');
+ const n={id:'n1',goals:['work','rest'],psychology:{fatigue:900,socialNeed:0,stress:0,sociability:30,persistence:70,caution:30,goals:[{id:'work',mode:'work',base:800},{id:'rest',mode:'rest',base:0}],activeGoal:'rest'}};
+ refreshGoal(n);const base={minute:0,npcs:[n]},one=structuredClone(base),split=structuredClone(base),original=structuredClone(base);
+ advancePsychology(one,1440,{dailyRest:true});
+ for(const t of [17,300,420,1000,1260,1300,1440]){advancePsychology(split,t,{dailyRest:true});split.minute=t;}
+ assert.deepEqual(one.npcs,split.npcs);assert.ok(one.npcs[0].psychology.fatigue<700);
+ advancePsychology(original,1440);assert.equal(original.npcs[0].psychology.fatigue,1000);
+});

@@ -10,6 +10,7 @@ import {validateSocial,advanceSocial} from './social.js';
 import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
+import {bondInitiative} from './player-bonds.js';
 import {applyEmotionalOutcome} from './emotional-memory.js';
 import {conversationEnabled,conversationIntent,openCommitments,replaceCommitments,conversationResponse,commitmentEvents} from './conversation.js';
 import {canPerceive,perceiveLocal,nonverbalCue} from './perception.js';
@@ -157,7 +158,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  let interrupted=false;
  for(const e of due){
   if(e.kind==='decision'){end=e.due;w.pending=e.id;interrupted=true;milestones.push('decision pending');break}
-  advancePsychology(w,e.due);advanceSocial(w,e.due);w.minute=e.due;e.done=true;
+  advancePsychology(w,e.due,{dailyRest:conversations});advanceSocial(w,e.due);w.minute=e.due;e.done=true;
   if(e.storyline!==undefined){
    const outcome=applyStoryline(w,e,{playerStationary:!move});
    if(outcome){emit(makeRecord('event-'+e.id,outcome.text,outcome.visibility,'world'),outcome.witnesses);milestones.push('storyline event');}
@@ -184,7 +185,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   if(e.effect){const f=e.effect,n=w.npcs.find(n=>n.id===f.from);n.connections??={};n.connections[f.to]??={};const relation=n.connections[f.to];const old=relation[f.axis]??0;relation[f.axis]=Math.max(-100,Math.min(100,old+f.delta));relationshipExperience(n,f.axis,relation[f.axis]-old);}
   emit(makeRecord('event-'+e.id,e.text,e.visibility,e.kind),e.witnesses);
  }
- advancePsychology(w,end);advanceSocial(w,end);w.minute=end;
+ advancePsychology(w,end,{dailyRest:conversations});advanceSocial(w,end);w.minute=end;
  stopCombat();
  if(!interrupted&&combatAction&&w.combat?.status==='active'){
   const conditionBefore=w.combat.player.condition;
@@ -272,6 +273,9 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
    emit(makeRecord(r.id,r.text,'hidden','emotion',r.refs),[talk.id]);
    milestones.push('NPC emotional memory');
   }
+  if(contextual?.bond){
+   const r=contextual.bond;emit(makeRecord(r.id,r.text,'hidden','bond',r.refs),[talk.id]);milestones.push('NPC relationship');
+  }
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw'&&!talk.psychology)talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
   talkExperience(talk,choice);
@@ -299,7 +303,6 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   let index=0,initiated=false;
   for(const npc of w.npcs){
    const items=obligationUpdates.get(npc.id)??openCommitments(m,npc);
-   if(!items.length)continue;
    const result=commitmentEvents(m,w,npc,items,gameTime,{initiative:!initiated&&!interrupted&&!talk&&w.combat?.status!=='active'&&['wait','observe','move'].includes(input.kind)&&(npcPlan(npc,m).preferred==='respond'||npc.temperament==='outgoing'&&npcPlan(npc,m).options.includes('respond')&&(npc.psychology?.fatigue??0)<700)});
    for(const r of result.events){
     emit(makeRecord('turn-'+seq+'-commitment-'+(++index),r.text,'player',r.kind,r.refs),[npc.id]);
@@ -307,6 +310,14 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
     else milestones.push('dialogue agreement expired');
    }
    if(result.events.length)obligationUpdates.set(npc.id,result.items);
+   if(!initiated&&!interrupted&&!talk&&!w.pending&&w.combat?.status!=='active'&&['wait','observe','move'].includes(input.kind)&&npcPlan(npc,m).options.includes('respond')){
+    const proposal=bondInitiative(m,w,npc,seq);
+    if(proposal){
+     emit(makeRecord(proposal.id,proposal.text,'player','initiative'),[npc.id]);
+     emit(makeRecord(proposal.bond.id,proposal.bond.text,'hidden','bond',proposal.bond.refs),[npc.id]);
+     initiated=true;milestones.push('NPC relationship initiative');
+    }
+   }
   }
  }
  if(!entries.length||input.kind==='wait'||input.kind==='observe'||interrupted){
