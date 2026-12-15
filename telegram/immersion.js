@@ -1,8 +1,10 @@
 // Bounded contextual projection for artificial scenes. Never forward raw player
 // utterances, internal NPC knowledge, relationship scores, or historical drafts.
 import {memoryFor,records,publicMemory} from './memory.js';
+import {conversationIntent} from './conversation.js';
 export function speechIntent(words){
  const x=String(words).trim().toLowerCase();
+ const intent=conversationIntent(words);if(intent)return intent.kind;
  if(/^(привет|здравствуй|добрый день|доброе утро)([!., ]|$)/u.test(x))return 'greeting';
  if(/^(спасибо|благодарю)([!., ]|$)/u.test(x))return 'thanks';
  if(/^(до свидания|до встречи|прощай)([!., ]|$)/u.test(x))return 'farewell';

@@ -10,6 +10,7 @@ import {validateSocial,advanceSocial} from './social.js';
 import {validatePsychology,advancePsychology,psychologicalReaction,relationshipExperience,talkExperience} from './psychology.js';
 import {validateRoutines,materializeRoutines,applyRoutine} from './routines.js';
 import {npcUtterance} from './dialogue.js';
+import {conversationEnabled,conversationIntent,openCommitments,replaceCommitments,conversationResponse,commitmentEvents} from './conversation.js';
 import {canPerceive,perceiveLocal,nonverbalCue} from './perception.js';
 import {requestAIJson} from './ai-json.js';
 // Internal turn coordinator. No production route creates active stories or invokes it on player data.
@@ -103,6 +104,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  const seq=w.turn+1,entries=[],witnesses=new Map(),milestones=[];
  let end=w.minute,move=null,weatherStop=false,talk=null,reactionPlan=null,combatAction=null,recovery=null,development=null,mentorLost=false,economic=null,partnerLost=false,civic=null,delegateLost=false,storyline=null,evidence=null;
  const start=w.minute;
+ const conversations=conversationEnabled(next),obligationUpdates=new Map();
  const emit=(record,known=[])=>{entries.push(record);for(const npc of known){if(!witnesses.has(npc))witnesses.set(npc,[]);witnesses.get(npc).push(record.record.id)}};
  const stopCombat=()=>{if(w.combat?.status==='active'&&!opponentPresent(w)){w.combat.status='interrupted';emit(makeRecord('turn-'+seq+'-combat-stop','Бой прерван: противник больше недоступен.','player','combat'));milestones.push('combat interrupted');}};
  if(input.kind==='choose'){
@@ -241,17 +243,27 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
   talk=null;
  }
  if(!interrupted&&talk){
-  const plan=npcPlan(talk,m),choice=npcChoice===undefined?plan.preferred:npcChoice;reactionPlan=plan;
+  const plan=npcPlan(talk,m);
+  // Outgoing characters may make time for a concrete request without
+  // abandoning their current job. Stress/exhaustion prohibitions still win.
+  if(conversations&&conversationIntent(input.words)&&talk.temperament==='outgoing'&&plan.options.includes('respond')&&(talk.psychology?.fatigue??0)<700)plan.preferred='respond';
+  const choice=npcChoice===undefined?plan.preferred:npcChoice;reactionPlan=plan;
   if(!plan.options.includes(choice))fail('Invalid NPC choice');
   const messages={respond:'NPC выслушал обращение.',withdraw:'NPC прекратил общение.',observe:'NPC наблюдает.',pursue_goal:'NPC занят собственной целью.'};
   emit(makeRecord('turn-'+seq+'-words','Слова игрока: '+input.words,'player','dialogue'),[talk.id]);
-  const line=npcVariant===undefined?'':npcUtterance(choice,npcVariant);
+  const baseLine=npcVariant===undefined?'':npcUtterance(choice,npcVariant);
+  const contextual=conversations?conversationResponse(m,w,talk,choice,plan.preferred,input.words,seq,gameTime):null;
+  const line=contextual?.line??baseLine;
   const named=typeof talk.name==='string'&&talk.name.trim()&&talk.name.length<=80;
   const observed=named?talk.name+': '+({respond:'слушает обращение.',withdraw:'прекращает общение.',observe:'наблюдает.',pursue_goal:'продолжает свои дела.'})[choice]:messages[choice];
   emit(makeRecord('turn-'+seq+'-reply',observed+(line?'\n'+line:''),'player','dialogue',['turn-'+seq+'-words']),[talk.id]);
   if(canPerceive(next)){
    const cue=nonverbalCue(w,talk,choice,!!line);
    if(cue)emit(makeRecord('turn-'+seq+'-nonverbal',cue,'player','perception',['turn-'+seq+'-reply']),[talk.id]);
+  }
+  if(contextual?.record){
+   const r=contextual.record;emit(makeRecord(r.id,r.text,'player','agreement',r.refs),[talk.id]);
+   obligationUpdates.set(talk.id,contextual.items);milestones.push('dialogue agreement');
   }
   // No automatic affection: only cautious independent reactions to an actual interaction.
   if(choice==='withdraw'&&!talk.psychology)talk.relations.suspicion=Math.min(100,(talk.relations.suspicion??0)+1);
@@ -276,6 +288,20 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
    if(!known.includes(bid)&&!known.includes('event-'+b.id)&&!entries.some(x=>x.record.id==='event-'+b.id&&x.record.visibility==='player'))emit(makeRecord(bid,b.text,'player','world'));
   }
  }
+ if(conversations){
+  let index=0,initiated=false;
+  for(const npc of w.npcs){
+   const items=obligationUpdates.get(npc.id)??openCommitments(m,npc);
+   if(!items.length)continue;
+   const result=commitmentEvents(m,w,npc,items,gameTime,{initiative:!initiated&&!interrupted&&!talk&&w.combat?.status!=='active'&&['wait','observe','move'].includes(input.kind)&&(npcPlan(npc,m).preferred==='respond'||npc.temperament==='outgoing'&&npcPlan(npc,m).options.includes('respond')&&(npc.psychology?.fatigue??0)<700)});
+   for(const r of result.events){
+    emit(makeRecord('turn-'+seq+'-commitment-'+(++index),r.text,'player',r.kind,r.refs),[npc.id]);
+    if(r.kind==='initiative')initiated=true;
+    else milestones.push('dialogue agreement expired');
+   }
+   if(result.events.length)obligationUpdates.set(npc.id,result.items);
+  }
+ }
  if(!entries.length||input.kind==='wait'||input.kind==='observe'||interrupted){
   emit(makeRecord('turn-'+seq+'-time',interrupted?'Продвижение времени остановлено перед решением.':'Время продвинулось до '+gameTime(end)+'.','player','time'));
  }
@@ -289,7 +315,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  }
  for(const [npc,ids] of witnesses){
   const prior=Object.hasOwn(mem.npc_memory,npc)?mem.npc_memory[npc]:{known_record_ids:[],obligations:[]};
-  mem=setNpcKnowledge(mem,npc,[...prior.known_record_ids,...ids],gameTime(end),prior.obligations);
+  mem=setNpcKnowledge(mem,npc,[...prior.known_record_ids,...ids],gameTime(end),obligationUpdates.has(npc)?replaceCommitments(m,w.npcs.find(n=>n.id===npc),obligationUpdates.get(npc)):prior.obligations);
  }
  mem.working={...mem.working,game_time:gameTime(end),phase:'active',scene_id:w.location};
  next.memory=mem;w.turn=seq;

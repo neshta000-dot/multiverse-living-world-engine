@@ -22,7 +22,7 @@ export function dialogueCandidates(state,npc,plan,category){
  const previousResponse=last?.reaction==='слушает обращение.';
  const extra=category==='greeting'&&last?.intent==='greeting'&&previousResponse?[12]:category==='question'&&last?.intent==='question'&&previousResponse?[14]:category==='help'&&last?.intent==='help'&&previousResponse?[15]:[];
  const styleExtra=category==='greeting'&&npc.temperament==='reserved'?[18]:category==='question'&&npc.temperament==='reserved'?[17]:category==='other'&&last&&previousResponse?[16,13]:[];
- const allowed=[...responseVariants[category],...extra,...styleExtra];
+ const allowed=[...(responseVariants[category]??responseVariants.other),...extra,...styleExtra];
  const seen=new Set(history.map(h=>h.line));
  const choices=plan.options.flatMap(action=>{
   let variants=NPC_LINES[action].map((line,i)=>({id:action+':'+i,action,variant:i,line})).filter(c=>action!=='respond'||allowed.includes(c.variant));
