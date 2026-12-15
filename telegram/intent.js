@@ -34,9 +34,11 @@ export function parseTextIntent(state,raw){
  }
  // Explicit first-person acts and limited aliases, not guesses about wishes,
  // hypothetical conditions, negation or unspecified targets.
+ // Only fixed low-risk observation aliases accept common spelling mistakes.
+ // Never fuzzy-match names, quantities, combat, purchases or player choices.
  let rewritten=t;
- if(/^(?:внимательно |медленно )?(?:осматриваю окрестности|осматриваюсь на месте|оглядываюсь по сторонам|смотрю по сторонам)$/u.test(t))rewritten='осматриваюсь';
- else if(/^(?:изучаю местность|исследую местность|разведываю окрестности)$/u.test(t))rewritten='исследую окрестности';
+ if(/^(?:внимательно |медленно )?(?:осматриваю (?:окрестности|окресности|окретности)|осматриваюсь на месте|осматриваю местность|осматриваю окружающую местность|оглядываюсь|оглядываюсь по сторонам|смотрю по сторонам)$/u.test(t))rewritten='осматриваюсь';
+ else if(/^(?:изучаю местность|исследую местность|разведываю окрестности|исследую окресности)$/u.test(t))rewritten='исследую окрестности';
  else if(/^жду час$/u.test(t))rewritten='жду 1 час';
  else {
   const wait=/^(?:жду|подожду|ожидаю) (\S+) (минут[уы]?|час(?:а|ов)?)$/u.exec(t);

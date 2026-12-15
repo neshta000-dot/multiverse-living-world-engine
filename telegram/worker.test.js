@@ -1418,7 +1418,7 @@ test('Ordinary-text Telegram sandbox: explicit activation, queries, durable natu
   assert.equal(mode().enabled,1);assert.deepEqual(snap(),initial);
   await msg('Где я?');assert.match(last().text,/Игровое время не изменилось/);assert.deepEqual(snap(),initial);
   await msg('Осматриваюсь и жду пять минут');assert.match(last().text,/несколько действий/);assert.deepEqual(snap(),initial);
-  const first=update('Осматриваю окрестности.');await run(first);
+  const first=update('Осматриваю окресности');await run(first);
   assert.match(last().text,/Тестовый ход сохранён/);
   const observed=snap();assert.equal(JSON.parse(observed.current).state.simulation.turn,1);
   await run(first);assert.deepEqual(snap(),observed);
@@ -1446,4 +1446,17 @@ test('Ordinary-text Telegram sandbox: explicit activation, queries, durable natu
   await msg('/delete_data');await click(button('delete_confirm'));await click(button('delete_execute'));
   assert.equal(mode(),undefined);assert.equal(snap(),undefined);
  }finally{DB.sql.close()}
+});
+
+test('Reported observation typo in Telegram: bounded spelling variants, not guessed actions or changed speech',async()=>{
+ const {parseTextIntent}=await import('./intent.js');
+ const {diagnosticFixture}=await import('./simulation.js');
+ const s=diagnosticFixture();s.simulation.npcs[0].name='Мира';s.simulation.npcs[0].aliases=['мире'];
+ for(const phrase of ['Осматриваю окресности','Осматриваю окрестности','Осматриваю окретности','Внимательно осматриваю окресности','Осматриваю местность','Оглядываюсь']){
+  assert.deepEqual(parseTextIntent(s,phrase),{kind:'observe'},phrase);
+ }
+ for(const phrase of ['Не осматриваю окресности','Осматриваю окресности и жду пять минут','Осматриваю окресности; иду в город','Атакую окресности','Покупаю окресности','Осматриваю неизвестное']){
+  assert.equal(parseTextIntent(s,phrase).kind,'clarify',phrase);
+ }
+ assert.deepEqual(parseTextIntent(s,'Говорю Мире: «Осматриваю окресности»'),{kind:'talk',npc:'n1',words:'Осматриваю окресности'});
 });
