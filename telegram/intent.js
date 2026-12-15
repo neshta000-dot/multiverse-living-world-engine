@@ -37,7 +37,10 @@ export function parseTextIntent(state,raw){
  // Only fixed low-risk observation aliases accept common spelling mistakes.
  // Never fuzzy-match names, quantities, combat, purchases or player choices.
  let rewritten=t;
- if(/^(?:внимательно |медленно )?(?:осматриваю (?:окрестности|окресности|окретности)|осматриваюсь на месте|осматриваю местность|осматриваю окружающую местность|оглядываюсь|оглядываюсь по сторонам|смотрю по сторонам)$/u.test(t))rewritten='осматриваюсь';
+ // The repeat marker is an explicit observation, never an instruction to
+ // replay the previous action. Re-run all ordinary engine restrictions.
+ if(/^(?:снова|вновь|еще раз|повторно)\s+(?:осматриваюсь(?: вокруг| на месте)?|оглядываюсь(?: по сторонам)?|осматриваю (?:окрестности|окресности|окретности|местность)|смотрю вокруг)$/u.test(t)||/^(?:осматриваюсь|оглядываюсь)\s+(?:снова|вновь|еще раз|повторно)$/u.test(t))rewritten='осматриваюсь';
+ else if(/^(?:внимательно |медленно )?(?:осматриваю (?:окрестности|окресности|окретности)|осматриваюсь на месте|осматриваю местность|осматриваю окружающую местность|оглядываюсь|оглядываюсь по сторонам|смотрю по сторонам)$/u.test(t))rewritten='осматриваюсь';
  else if(/^(?:изучаю местность|исследую местность|разведываю окрестности|исследую окресности)$/u.test(t))rewritten='исследую окрестности';
  else if(/^жду час$/u.test(t))rewritten='жду 1 час';
  else {

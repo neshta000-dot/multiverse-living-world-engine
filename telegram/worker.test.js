@@ -1694,9 +1694,32 @@ test('Narrative context is revision-bound, survives D1 reads and rollback, reset
   await msg('Осматриваюсь, затем жду пять минут');const chain=snap();assert.equal(chain.narration.turn,4);assert.match(last().text,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(last().text,/Температура воздуха|В темноте|На равнине ясно/);
   await msg('/sandbox');await click(button('sandbox_restore_offer:'));await click(button('sandbox_restore:'));
   assert.deepEqual(snap().narration,waited.narration);assert.deepEqual(snap().state,waited.state);
-  await msg('/sandbox');await click(button('sandbox_text_enter:'));await msg('Осматриваюсь');assert.match(last().text,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(last().text,/Температура воздуха/);
+  await msg('/sandbox');await click(button('sandbox_text_enter:'));await msg('Снова осматриваюсь');assert.match(last().text,/Ты снова осматриваешь окрестности/);assert.doesNotMatch(last().text,/Температура воздуха/);assert.equal(snap().state.simulation.minute,waited.state.simulation.minute+1);
   await msg('/menu');await msg('/test осматриваюсь');assert.equal(snap().narration,undefined);
   await msg('/sandbox');await click(button('sandbox_text_enter:'));await msg('Осматриваюсь');assert.match(last().text,/Температура воздуха/);
   assert.doesNotMatch(JSON.stringify(snap().narration),/REAL PROFILE|Исходные слова/);assert.deepEqual(real(),original);
  }finally{DB.sql.close()}
+});
+
+test('Explicit repeated observation from Telegram is recognized without replaying the previous action',async()=>{
+ const {parseTextIntent,sequenceStep}=await import('./intent.js');
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const s=diagnosticFixture();s.simulation.npcs[0].name='Мира';
+ const waited=simulateTurn(s,{kind:'wait',minutes:5}).state;
+ const before=JSON.stringify(waited);
+ for(const phrase of ['Снова осматриваюсь','Ещё раз осматриваюсь!','Вновь оглядываюсь по сторонам','Повторно осматриваю окрестности','Осматриваюсь снова','Снова осматриваюсь вокруг','Снова осматриваю окресности']){
+  assert.deepEqual(parseTextIntent(waited,phrase),{kind:'observe'},phrase);
+  assert.deepEqual(sequenceStep(waited,phrase),{kind:'observe'},phrase);
+ }
+ const result=simulateTurn(waited,parseTextIntent(waited,'Снова осматриваюсь'));
+ assert.equal(result.state.simulation.minute,6);assert.equal(result.state.simulation.turn,2);
+ for(const phrase of ['Снова','Повтори','Снова жду','Снова покупаю','Снова атакую','Не осматриваюсь снова','Снова осматриваюсь и жду пять минут','Снова осматриваюсь, затем иду в архив','Если безопасно, снова осматриваюсь']){
+  assert.equal(parseTextIntent(waited,phrase).kind,'clarify',phrase);
+ }
+ assert.deepEqual(parseTextIntent(waited,'Говорю Мира: «Снова осматриваюсь»'),{kind:'talk',npc:'n1',words:'Снова осматриваюсь'});
+ const pending=simulateTurn(s,{kind:'wait',minutes:8}).state;
+ assert.equal(parseTextIntent(pending,'Снова осматриваюсь').kind,'clarify');
+ const combat=structuredClone(waited);combat.simulation.combat={status:'active'};
+ assert.equal(parseTextIntent(combat,'Снова осматриваюсь').kind,'clarify');
+ assert.equal(JSON.stringify(waited),before);
 });
