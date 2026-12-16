@@ -1,6 +1,6 @@
 // Interactive test-only adapter. Player identity is used only for authorization;
 // no real profile, settings, world, or memory enter the synthetic snapshot.
-import {serverSave,SANDBOX_TABLE,MODE_TABLE,SANDBOX_PARTS} from './server-save.js';
+import {serverSave,SANDBOX_TABLE,MODE_TABLE,SANDBOX_PARTS,SANDBOX_BACKUP,SANDBOX_BACKUP_PARTS,SANDBOX_BACKUP_ARCHIVE} from './server-save.js';
 import {SANDBOX_ARCHIVE} from './archive-store.js';
 import {generateWorld,compileWorld} from './worlds.js';
 import {newMemory} from './memory.js';
@@ -27,19 +27,21 @@ const fixture=()=>({storyStatus:'active',story_id:'synthetic-server-save',confir
 export async function deleteSandboxAndPlayer(db,id,session,rev){
  await serverSave(db,{owner:{id,session}}).init();
  // Same transaction: if the player revision has changed, delete neither.
+ const testId=await key(id,session);
  const result=await db.batch([
+  ...[SANDBOX_BACKUP,SANDBOX_BACKUP_PARTS,SANDBOX_BACKUP_ARCHIVE].map(table=>db.prepare('DELETE FROM '+table+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(testId,id,rev,session)),
   db.prepare('DELETE FROM '+SANDBOX_ARCHIVE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+SANDBOX_PARTS+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+MODE_TABLE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare('DELETE FROM '+SANDBOX_TABLE+" WHERE test_id=? AND EXISTS (SELECT 1 FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?)").bind(await key(id,session),id,rev,session),
   db.prepare("DELETE FROM mlw_players_v1 WHERE telegram_id=? AND rev=? AND json_extract(state,'$.session')=?").bind(id,rev,session)
  ]);
- return result[4];
+ return result.at(-1);
 }
 export async function interactiveSandbox({db,id,session,action,raw,request,display,ai}){
  const store=serverSave(db,{owner:{id,session}}),sid=await key(id,session);
  await store.init();
- const meta=await store.inspect(sid);
+ const meta=await store.inspect(sid,{forGameplay:true});
  const absent=!meta||meta.deleted;
  const text=(s,b=nav)=>display(banner+s,b);
  const start=()=>text(notice+'\n\nПосле подтверждения будет создан только учебный мир.\nДействия: /test осматриваюсь, /test жду 5 минут, /test исследую окрестности.',[['Подтвердить создание теста','sandbox_start:'+(meta?.revision??-1)],...back]);
@@ -55,7 +57,7 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
  const mode=await store.textMode(sid);
  const modeButtons=[1,2].includes(mode?.enabled)?[['Выйти из свободного ввода','sandbox_text_exit']]:[['Свободное управление текстом','sandbox_text_enter:'+meta.revision],['Свободное управление с ИИ','sandbox_ai_offer:'+meta.revision]];
  const helpButton=['Справка полигона','sandbox_help'];
- const buttons=[...modeButtons,...(meta.backup?[['Восстановить предыдущий ход','sandbox_restore_offer:'+meta.revision]]:[]),['Удалить тестовый прогресс','sandbox_erase_offer:'+meta.revision],['Последняя сцена','sandbox_scene'],helpButton,...nav];
+ const buttons=[...modeButtons,...(meta.backup?[['Восстановить предыдущий ход','sandbox_restore_offer:'+meta.revision]]:[]),...(meta.disaster?[['Аварийное восстановление','sandbox_disaster_offer:'+meta.revision]]:[]),['Проверить целостность полигона','sandbox_audit'],['Удалить тестовый прогресс','sandbox_erase_offer:'+meta.revision],['Последняя сцена','sandbox_scene'],helpButton,...nav];
  if(action==='sandbox_text_exit'){
   if(Number.isSafeInteger(request)&&request>=0)await store.setTextMode(sid,false,request);
   return text('Свободный ввод выключен. Учебный мир сохранён.',nav);
@@ -71,6 +73,20 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
   if(!meta.readable||Number(action.slice(19))!==meta.revision||!Number.isSafeInteger(request)||request<=meta.request||!await store.setTextMode(sid,true,request,meta.revision))return text('Режим не включён: открой /sandbox из главного меню.',nav);
   return text('Свободный ввод включён (без ИИ).\n\nПиши обычным текстом: «Осматриваю окрестности», «Жду пять минут», «Куда могу пойти?». Для разговора: «Говорю ИМЯ: расскажи о себе».\n\nТолько искусственный персонаж; не вводи личные данные.',[['Выйти из свободного ввода','sandbox_text_exit'],helpButton,...nav]);
  }
+ if(action==='sandbox_audit'){
+  const audit=await store.inspect(sid);
+  return text(audit?.readable?'✅ Полное сохранение и архив прочитаны и проверены.':'Полное сохранение повреждено. '+(audit?.disaster?'Доступна проверенная независимая копия.':'Копия недоступна.'),[...(audit?.disaster?[['Аварийное восстановление','sandbox_disaster_offer:'+audit.revision]]:[]),...nav]);
+ }
+ const emergency=/^sandbox_disaster_(offer|restore):(\d+)$/.exec(action);
+ if(emergency){
+  if(Number(emergency[2])!==meta.revision||!Number.isSafeInteger(request)||request<=meta.request)return text('Запрос устарел.',nav);
+  if(emergency[1]==='offer'){
+   const audit=await store.inspect(sid);
+   if(!audit?.disaster)return text('Проверенная аварийная копия недоступна или полное сохранение исправно.',nav);
+   return text('Восстановить последнее подтверждённое состояние искусственного мира из отдельной копии? Предыдущий повреждённый снимок будет заменён. Личная история не затрагивается.',[['Подтвердить аварийное восстановление','sandbox_disaster_restore:'+meta.revision],...nav]);
+  }
+  try{const r=await store.recoverDisaster(sid,{revision:meta.revision,request,confirmed:true});return text(r.status==='restored'?'✅ Независимый снимок восстановлен. Открой /sandbox.':'Копия не восстановлена.',nav)}catch{return text('Независимая копия не прошла проверку. Состояние не изменено.',nav)}
+ }
  const matched=/^sandbox_(restore_offer|restore|erase_offer|erase):(\d+)$/.exec(action);
  if(matched){
   const [,kind,rev]=matched;
@@ -85,8 +101,8 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
   }
   if(kind==='erase'){await store.setTextMode(sid,false,request);return text(await store.erase(sid,Number(rev),request)?'Тестовый мир и его копия удалены. Личная анкета не изменена.':'Запрос не выполнен.',nav)}
  }
- if(!meta.readable)return text('Снимок повреждён. Ходы заблокированы. '+(meta.backup?'Доступно восстановление проверенной копии.':'Проверенная копия недоступна.'),buttons);
- const saved=await store.read(sid),v=simulateTurn(saved.state,{kind:'menu'}).view;
+ if(!meta.readable)return text('Снимок повреждён. Ходы заблокированы. '+(meta.disaster?'Доступно аварийное восстановление.':meta.backup?'Доступно восстановление проверенной копии.':'Проверенная копия недоступна.'),buttons);
+ const saved=meta.snapshot,v=simulateTurn(saved.state,{kind:'menu'}).view;
  const items=v.economy?.inventory.map(i=>i.name+' ×'+i.quantity).join(', ')||'Пусто';
  const quests=v.storylines?.map(q=>q.title+' — '+q.status).join('\n')||'Нет известных заданий';
  const ordinary=action==='sandbox_turn_text';

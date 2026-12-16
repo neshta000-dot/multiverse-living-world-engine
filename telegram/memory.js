@@ -5,11 +5,14 @@ const copy=x=>structuredClone(x);
 export function newMemory(){
  return {schema_version:1,pending_reconstruction:false,significant_turns:0,last_checkpoint_turn:0,working:{phase:'waiting',game_time:null,scene_id:null},recent:[],archive:[],facts:[],npc_memory:{},world_memory:[],hidden_records:[],open_threads:[],contradictions:[],gaps:[],checkpoints:[],previous_core:null};
 }
-export function records(m){return [...layers.flatMap(k=>m[k]),...m.archive.flatMap(x=>x.records)]}
+// The two projection fields are transient, created only from a verified
+// archive index. They must never be serialized into a canonical snapshot.
+export function records(m){return [...layers.flatMap(k=>m[k]),...(m.archive_context??[]),...m.archive.flatMap(x=>x.records)]}
+export function recordKeys(m){return m.archive_catalog?[...layers.flatMap(k=>m[k]),...m.archive_catalog,...m.archive.flatMap(x=>x.records)]:records(m)}
 export function appendRecord(m,layer,r){
  if(!layers.includes(layer)||!r||!(/^[A-Za-z0-9_-]{1,80}$/).test(r.id)||typeof r.text!=='string'||!r.text.trim()||r.text.length>4000||!statuses.includes(r.status)||!['player','hidden'].includes(r.visibility)||(r.game_time!==null&&typeof r.game_time!=='string')||!Array.isArray(r.refs)||new Set(r.refs).size!==r.refs.length)throw Error('Invalid memory record');
  if((layer==='hidden_records')!==(r.visibility==='hidden'))throw Error('Invalid visibility');
- const all=records(m),prior=all.filter(x=>x.id===r.id);
+ const all=recordKeys(m),prior=all.filter(x=>x.id===r.id);
  if(r.version!==1+Math.max(0,...prior.map(x=>x.version))||prior.some(x=>x.visibility!==r.visibility)||r.refs.some(id=>!all.some(x=>x.id===id)))throw Error('Invalid record version or reference');
  const out=copy(m);
  out[layer].push({id:r.id,version:r.version,game_time:r.game_time,text:r.text,status:r.status,visibility:r.visibility,refs:[...r.refs],kind:typeof r.kind==='string'?r.kind:'event'});
@@ -34,10 +37,10 @@ export function indexProfile(m,profile){
  return out;
 }
 export function publicMemory(m){
- const out=newMemory(), visible=new Set(records(m).filter(r=>r.visibility==='player').map(r=>r.id));
+ const out=newMemory(), visible=new Set(recordKeys(m).filter(r=>r.visibility==='player').map(r=>r.id));
  const safe=r=>({id:r.id,version:r.version,game_time:r.game_time,text:r.text,status:r.status,visibility:'player',refs:r.refs.filter(id=>visible.has(id)),kind:r.kind});
  for(const k of layers.filter(k=>k!=='hidden_records'))out[k]=m[k].filter(r=>r.visibility==='player').map(safe);
- out.archive=m.archive.map(a=>a.records.filter(r=>r.visibility==='player').map(safe)).filter(a=>a.length).map(a=>({summary:'Архив открытых записей: '+a.length,records:a}));
+ out.archive=[...(m.archive_context?[{records:m.archive_context}]:[]),...m.archive].map(a=>a.records.filter(r=>r.visibility==='player').map(safe)).filter(a=>a.length).map(a=>({summary:'Архив открытых записей: '+a.length,records:a}));
  out.working={phase:m.working.phase==='active'?'active':'waiting',game_time:m.working.game_time??null,scene_id:null};
  out.significant_turns=m.significant_turns;
  out.last_checkpoint_turn=m.last_checkpoint_turn;
@@ -50,7 +53,7 @@ export function npcContext(m,npcId){
  return records(m).filter(r=>known.has(r.id)).map(copy);
 }
 export function setNpcKnowledge(m,npcId,ids,lastInteraction=null,obligations=[]){
- const existing=new Set(records(m).map(r=>r.id));
+ const existing=new Set(recordKeys(m).map(r=>r.id));
  if(!/^[A-Za-z0-9_-]{1,80}$/.test(npcId)||['__proto__','constructor','prototype'].includes(npcId)||!Array.isArray(ids)||ids.some(id=>!existing.has(id))||(lastInteraction!==null&&typeof lastInteraction!=='string')||!Array.isArray(obligations)||obligations.some(x=>typeof x!=='string'))throw Error('Invalid NPC memory');
  const out=copy(m);out.npc_memory[npcId]={known_record_ids:[...new Set(ids)],last_interaction:lastInteraction,obligations:[...obligations]};return out;
 }

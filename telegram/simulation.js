@@ -17,7 +17,7 @@ import {conversationEnabled,conversationIntent,openCommitments,replaceCommitment
 import {canPerceive,perceiveLocal,nonverbalCue} from './perception.js';
 import {requestAIJson} from './ai-json.js';
 // Internal turn coordinator. No production route creates active stories or invokes it on player data.
-import {newMemory,memoryFor,records,recordTurn,setNpcKnowledge,npcContext,publicMemory} from './memory.js';
+import {newMemory,memoryFor,records,recordKeys,recordTurn,setNpcKnowledge,npcContext,publicMemory} from './memory.js';
 const clone=x=>structuredClone(x);
 const int=(x,min,max)=>Number.isSafeInteger(x)&&x>=min&&x<=max;
 const id=x=>typeof x==='string'&&/^[A-Za-z0-9_-]{1,60}$/.test(x)&&!['__proto__','constructor','prototype'].includes(x);
@@ -315,7 +315,7 @@ export function simulateTurn(s,input,{npcChoice,npcVariant}={}){
  }
  // Arrival or observation can reveal previously delivered local news, but never a secret council.
  if(w.politics&&!interrupted&&(move||input.kind==='observe')){
-  const known=records(m).filter(r=>r.visibility==='player').map(r=>r.id);
+  const known=recordKeys(m).filter(r=>r.visibility==='player').map(r=>r.id);
   for(const b of w.politics.bulletins.filter(b=>b.location===w.location)){
    const bid='bulletin-'+b.id;
    if(!known.includes(bid)&&!known.includes('event-'+b.id)&&!entries.some(x=>x.record.id==='event-'+b.id&&x.record.visibility==='player'))emit(makeRecord(bid,b.text,'player','world'));

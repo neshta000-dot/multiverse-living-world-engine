@@ -972,7 +972,7 @@ test('Server save survives pre-commit failure and lost acknowledgement without a
  const {generateWorld,compileWorld}=await import('./worlds.js');
  const DB=d1(),id='test-'+crypto.randomUUID(),base=serverSave(DB);
  const state={storyStatus:'active',story_id:'synthetic-server-save',consentAt:'synthetic',confirmed:true,memory:newMemory(),simulation:compileWorld(generateWorld({seed:42,genre:'modern',era:'late',timeline:'canonical'}))};
- const failDB=after=>({prepare(q){const stmt=DB.prepare(q);return {bind(...a){stmt.bind(...a);return this},first:()=>stmt.first(),async run(){if(q.startsWith('UPDATE mlw_save_diagnostics_v1')){if(after)await stmt.run();throw Error('synthetic outage')}return stmt.run()}}}});
+ const failDB=after=>({prepare:DB.prepare.bind(DB),async batch(stmts){if(after)await DB.batch(stmts);throw Error('synthetic outage')}});
  try{
   await base.init();await base.create(id,state);
   await assert.rejects(()=>serverSave(failDB(false)).commit(id,0,10,{kind:'wait',minutes:1}),/synthetic outage/);
@@ -2612,5 +2612,87 @@ test('Selective index supports legacy prefix, exact byte offsets, cross-page rec
   assert.equal((await store.selectMemory(id,query('does-not-exist'))).records[0],null);
   await assert.rejects(()=>store.selectMemory(id,Array.from({length:17},()=>({id:'indexed-0'}))));
   await store.remove(id);await store.remove(other);assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM '+table).get().n,0);
+ }finally{DB.sql.close()}
+});
+
+test('Selective game commits preserve canonical state, archived NPC promise and full-read equivalence',async()=>{
+ const {serverSave}=await import('./server-save.js');
+ const {diagnosticFixture,simulateTurn}=await import('./simulation.js');
+ const {openCommitments}=await import('./conversation.js');
+ const {dialogueContext}=await import('./immersion.js');
+ const DB=d1(),fast=serverSave(DB,{archiveThreshold:1}),slow=serverSave(DB,{archiveThreshold:1,selectiveTurns:false}),a='test-'+crypto.randomUUID(),b='test-'+crypto.randomUUID();
+ const base=diagnosticFixture();base.story_id='synthetic-server-save';base.simulation.events=[];
+ Object.assign(base.simulation.npcs[0],{name:'Мира',temperament:'outgoing'});
+ const s=simulateTurn(base,{kind:'talk',npc:'n1',words:'Обещаю поговорить позже'},{npcVariant:0}).state;
+ const old=s.memory.recent.splice(0);
+ const filler=Array.from({length:400},(_,i)=>({id:'fixture-'+i,version:1,game_time:'День 1 00:00',text:'Искусственная запись 🧪 '.repeat(100),status:'observed',visibility:'player',refs:[],kind:'world'}));
+ s.memory.archive.push({summary:'Old NPC exchange',records:old},{summary:'Synthetic unrelated archive',records:filler});
+ const normalized=x=>{const c=structuredClone(x);for(const cp of c.memory.checkpoints??[])delete cp.id;return c};
+ try{
+  await fast.init();assert.ok(await fast.create(a,s));assert.ok(await slow.create(b,s));
+  assert.equal(openCommitments(s.memory,s.simulation.npcs[0]).length,1);
+  let selected=0;
+  const steps=[{kind:'talk',npc:'n1',words:'О чём мы договорились?'},{kind:'talk',npc:'n1',words:'Продолжим разговор'},{kind:'observe'},{kind:'wait',minutes:5},{kind:'talk',npc:'n1',words:'Ты мне доверяешь?'}];
+  for(let i=0;i<steps.length;i++){
+   const x=await fast.commit(a,i,10+i,steps[i]),y=await slow.commit(b,i,10+i,steps[i]);
+   assert.equal(x.status,'committed');assert.equal(y.status,'committed');assert.equal(x.response,y.response);
+   if(x.projection){assert.ok(x.projection.dataPages<x.projection.totalPages);selected++}
+   const [u,v]=await Promise.all([fast.read(a),slow.read(b)]);
+   assert.deepEqual(normalized(u.state),normalized(v.state));
+   assert.deepEqual(dialogueContext(u.state,u.state.simulation.npcs[0]),dialogueContext(v.state,v.state.simulation.npcs[0]));
+   if(i===0)assert.equal(openCommitments(u.state.memory,u.state.simulation.npcs[0]).length,1);
+   if(i===1)assert.equal(openCommitments(u.state.memory,u.state.simulation.npcs[0]).length,0);
+  }
+  assert.ok(selected>=4);
+  await fast.remove(a);await slow.remove(b);
+ }finally{DB.sql.close()}
+});
+
+test('Telegram disaster diagnostic verifies selective real commits, independent restoration and isolated cleanup',async()=>{
+ const {resilienceDiagnostics}=await import('./server-save-diagnostics.js');
+ const DB=d1(),log=[];let seq=13000;
+ const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'res'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  const result=await resilienceDiagnostics(DB);console.log('Disaster diagnostic:',JSON.stringify(result));
+  assert.ok(Object.values(result.checks).every(Boolean),JSON.stringify(result));
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await click(button('diagnostics_resilience'));
+  assert.match(log.at(-1).text,/ПРОВЕРКА АВАРИЙНОГО ВОССТАНОВЛЕНИЯ/);assert.equal((log.at(-1).text.match(/✅/g)||[]).length,8);assert.doesNotMatch(log.at(-1).text,/❌/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+  for(const t of ['mlw_save_diagnostics_v1','mlw_save_diagnostic_archive_v1','mlw_save_diagnostic_disaster_v1','mlw_save_diagnostic_disaster_archive_v1','mlw_save_diagnostic_disaster_parts_v1'])assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM '+t).get().n,0);
+ }finally{DB.sql.close()}
+});
+
+test('Independent chunked backup rejects tampering, then exactly restores the last accepted state',async()=>{
+ const {serverSave}=await import('./server-save.js');
+ const {diagnosticFixture}=await import('./simulation.js');
+ const DB=d1(),store=serverSave(DB),id='test-'+crypto.randomUUID();
+ const s=diagnosticFixture();s.story_id='synthetic-server-save';
+ s.memory.archive.push({summary:'Synthetic large core',records:Array.from({length:260},(_,i)=>({id:'large-backup-'+i,version:1,game_time:'День 1 00:00',text:'Запись 🧪 '.repeat(300),status:'observed',visibility:'player',refs:[],kind:'world'}))});
+ const main='mlw_save_diagnostics_v1',parts='mlw_save_diagnostic_parts_v1',backup='mlw_save_diagnostic_disaster_v1',bp='mlw_save_diagnostic_disaster_parts_v1';
+ const row=t=>DB.sql.prepare('SELECT * FROM '+t+' WHERE test_id=?').get(id);
+ try{
+  await store.init();assert.ok(await store.create(id,s));
+  assert.equal((await store.commit(id,0,10,{kind:'observe'})).status,'committed');
+  const saved=await store.read(id),head=row(main),mirror=row(backup);
+  assert.equal(mirror.revision,head.revision);assert.equal(mirror.checksum,head.checksum);
+  const manifest=JSON.parse(mirror.current);assert.ok(manifest.count>1);
+  const chunk=DB.sql.prepare('SELECT data FROM '+bp+' WHERE test_id=? AND snapshot_id=? AND part=0').get(id,manifest.snapshot);
+  DB.sql.prepare('DELETE FROM '+parts+' WHERE test_id=?').run(id);
+  DB.sql.prepare('UPDATE '+bp+' SET data=? WHERE test_id=? AND snapshot_id=? AND part=0').run('damaged',id,manifest.snapshot);
+  assert.equal((await store.inspect(id)).disaster,false);
+  await assert.rejects(()=>store.recoverDisaster(id,{revision:1,request:11,confirmed:true}));
+  assert.deepEqual(row(main),head);
+  DB.sql.prepare('UPDATE '+bp+' SET data=? WHERE test_id=? AND snapshot_id=? AND part=0').run(chunk.data,id,manifest.snapshot);
+  assert.equal((await store.inspect(id)).disaster,true);
+  assert.equal((await store.recoverDisaster(id,{revision:1,request:11,confirmed:true})).status,'restored');
+  assert.deepEqual((await store.read(id)).state,saved.state);
+  assert.equal((await store.commit(id,1,11,{kind:'wait',minutes:50})).status,'duplicate');
+  await store.remove(id);
+  for(const t of [main,parts,backup,bp])assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM '+t+' WHERE test_id=?').get(id).n,0);
  }finally{DB.sql.close()}
 });

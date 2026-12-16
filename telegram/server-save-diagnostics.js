@@ -151,3 +151,44 @@ export async function selectiveMemoryDiagnostics(db){
  }
  return {...result,checks:{...result.checks,cleanup}};
 }
+
+// Exercise true game commits and the independent copy in a fresh isolated
+// ID. No existing sandbox, player profile or AI provider is accessed.
+export async function resilienceDiagnostics(db){
+ const id='test-'+crypto.randomUUID(),store=serverSave(db,{archiveThreshold:1}),s=fixture();
+ const entry=(i,text)=>({id:'resilience-'+i,version:1,game_time:'День 1 00:00',text,status:'observed',visibility:'player',refs:i?['resilience-'+(i-1)]:[],kind:'world'});
+ s.memory.archive=[{summary:'Synthetic resilience',records:Array.from({length:440},(_,i)=>entry(i,'Синтетическое событие 🧪 '.repeat(70)))}];
+ s.memory.recent=Array.from({length:24},(_,i)=>entry(440+i,'Недавняя запись'));
+ s.memory.npc_memory.n1={known_record_ids:['resilience-0'],last_interaction:null,obligations:[]};
+ const main='mlw_save_diagnostics_v1',archive='mlw_save_diagnostic_archive_v1',backup='mlw_save_diagnostic_disaster_v1',backupArchive='mlw_save_diagnostic_disaster_archive_v1',backupParts='mlw_save_diagnostic_disaster_parts_v1';
+ const head=async()=>JSON.parse((await db.prepare('SELECT current FROM '+main+' WHERE test_id=?').bind(id).first()).current);
+ await store.init();await store.cleanup();let result,cleanup=false;
+ try{
+  const created=await store.create(id,s),before=await head(),first=await store.commit(id,0,10,{kind:'observe'}),saved=await store.read(id),after=await head();
+  const copy=await db.prepare('SELECT revision FROM '+backup+' WHERE test_id=?').bind(id).first();
+  // Damage all primary event bodies (including shared ancestors), then
+  // remove the primary snapshot. The independent rows must survive.
+  await db.prepare('DELETE FROM '+archive+' WHERE test_id=?').bind(id).run();
+  const damaged=await rejected(()=>store.read(id)),audit=await store.inspect(id);
+  const denied=await rejected(()=>store.recoverDisaster(id,{revision:1,request:11,confirmed:false}));
+  const restore=await store.recoverDisaster(id,{revision:1,request:11,confirmed:true}),recovered=await store.read(id);
+  await db.prepare('DELETE FROM '+main+' WHERE test_id=?').bind(id).run();
+  const missing=await store.inspect(id),again=await store.recoverDisaster(id,{revision:2,request:12,confirmed:true}),recoveredAgain=await store.read(id);
+  const duplicate=await store.commit(id,2,12,{kind:'wait',minutes:100});
+  const continued=await store.commit(id,3,13,{kind:'wait',minutes:1});
+  result={totalPages:before.archive.pages,loadedPages:first.projection?.dataPages??before.archive.pages,indexPages:first.projection?.indexPages??0,checks:{
+   projection:created&&first.status==='committed'&&!!first.projection&&first.projection.dataPages<before.archive.pages&&saved.state.simulation.turn===1,
+   exact:same(saved.state.memory.archive[0],s.memory.archive[0])&&after.archive.groups>before.archive.groups,
+   independent:copy?.revision===1&&damaged&&audit.disaster,
+   confirmation:denied,
+   restore:restore.status==='restored'&&same(recovered.state,saved.state),
+   missing:missing.disaster&&again.status==='restored'&&same(recoveredAgain.state,saved.state),
+   continue:duplicate.status==='duplicate'&&continued.status==='committed'&&(await store.read(id)).state.simulation.turn===2
+  }};
+ }finally{
+  const removed=await store.remove(id);
+  const counts=await Promise.all([archive,backup,backupArchive,backupParts].map(t=>db.prepare('SELECT COUNT(*) n FROM '+t+' WHERE test_id=?').bind(id).first()));
+  cleanup=removed&&counts.every(x=>x.n===0);
+ }
+ return {...result,checks:{...result.checks,cleanup}};
+}

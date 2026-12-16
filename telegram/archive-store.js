@@ -111,10 +111,20 @@ export async function selectArchive(db,table,id,ref,queries,{visibleOnly=true}={
  };
  if(!queries.length)return {records:found,stats};
  if(!ref.index){await legacy(ref);return {records:found,stats}}
- let cursor=ref.index.root,bodyRoot=ref.root,remainingPages=ref.pages,remainingGroups=ref.groups,remainingBytes=ref.bytes,segment=[];
- // Candidate descriptors only: defer body IO until the entire index has
- // authenticated and identified the latest requested versions.
  const candidates=queries.map(()=>null);
+ await scanCatalog(db,table,id,ref,stats,(e,c)=>{
+  for(let i=0;i<queries.length;i++){
+   const q=queries[i],old=candidates[i];
+   if(e[0]===q.id&&(q.version===undefined||q.version===e[1])&&(!visibleOnly||e[2]==='player')&&(!old||e[1]>old.entry[1]))candidates[i]={entry:e,pages:c.pages,prev:c.prev};
+  }
+ });
+ const cache=new Map();
+ for(const [i,c] of candidates.entries())if(c)accept(await fetchEntry(db,table,id,c,cache,stats),i);
+ await legacy(ref.index.base);return {records:found,stats};
+}
+
+async function scanCatalog(db,table,id,ref,stats,visit){
+ let cursor=ref.index.root,bodyRoot=ref.root,remainingPages=ref.pages,remainingGroups=ref.groups,remainingBytes=ref.bytes,segment=[];
  while(cursor){
   const limit=Math.min(8,ref.index.pages-stats.indexPages);check(limit>0);
   const rows=(await db.prepare('WITH RECURSIVE chain(h,depth) AS (SELECT ?,0 UNION ALL SELECT a.prev,c.depth+1 FROM '+table+" a JOIN chain c ON a.hash=c.h WHERE a.test_id=? AND a.prev<>'' AND c.depth+1<?) SELECT a.hash,a.prev,a.start,a.data FROM chain c JOIN "+table+' a ON a.hash=c.h WHERE a.test_id=? ORDER BY c.depth').bind(cursor,id,limit,id).all()).results;
@@ -129,10 +139,8 @@ export async function selectArchive(db,table,id,ref,queries,{visibleOnly=true}={
    let end=0;
    for(const e of c.entries){
     check(Array.isArray(e)&&e.length===5&&typeof e[0]==='string'&&Number.isSafeInteger(e[1])&&e[1]>0&&['player','hidden'].includes(e[2])&&count(e[3])&&count(e[4])&&e[4]>0&&e[3]>=end&&e[3]+e[4]<=c.bytes);end=e[3]+e[4];
-    for(let i=0;i<queries.length;i++){
-     const q=queries[i],old=candidates[i];
-     if(e[0]===q.id&&(q.version===undefined||q.version===e[1])&&(!visibleOnly||e[2]==='player')&&(!old||e[1]>old.entry[1]))candidates[i]={entry:e,pages:c.pages,prev:c.prev};
-    }
+    visit(e,c);
+
    }
    bodyRoot=c.prev;remainingPages-=c.pages.length;remainingGroups-=c.groups;remainingBytes-=c.bytes;
    check(remainingPages>=0&&remainingGroups>=0&&remainingBytes>=0);
@@ -140,9 +148,9 @@ export async function selectArchive(db,table,id,ref,queries,{visibleOnly=true}={
  }
  const base=ref.index.base;
  check(!segment.length&&stats.indexPages===ref.index.pages&&bodyRoot===base.root&&remainingPages===base.pages&&remainingGroups===base.groups&&remainingBytes===base.bytes);
- const cache=new Map();
- for(const [i,c] of candidates.entries()){
-  if(!c)continue;const [key,version,visibility,offset,length]=c.entry;
+}
+async function fetchEntry(db,table,id,c,cache,stats){
+const [key,version,visibility,offset,length]=c.entry;
   const pieces=[];let pos=0;
   for(const [j,[h,n]] of c.pages.entries()){
    if(pos<offset+length&&pos+n>offset){
@@ -157,7 +165,33 @@ export async function selectArchive(db,table,id,ref,queries,{visibleOnly=true}={
    pos+=n;
   }
   const raw=new Uint8Array(length);let at=0;for(const p of pieces){raw.set(p,at);at+=p.length}check(at===length);
-  const r=JSON.parse(decoder.decode(raw));check(r.id===key&&r.version===version&&r.visibility===visibility);accept(r,i);
- }
- await legacy(base);return {records:found,stats};
+  const r=JSON.parse(decoder.decode(raw));check(r.id===key&&r.version===version&&r.visibility===visibility);return r;
+}
+
+// A complete authenticated key catalog, plus exact bodies for every known
+// NPC record and the previous turn. No private material leaves simulation.
+// Return null for a legacy prefix or a dense projection (full-read fallback).
+export async function projectArchive(db,table,id,ref,known,turn){
+ validateArchiveRef(ref);
+ if(!ref.index||ref.index.base.pages||ref.index.pages>256)return null;
+ const stats={indexPages:0,dataPages:0,legacyPages:0,bodyBytes:0};
+ const keys=[],selected=[],needed=new Set();
+ let lastSegment=null,segment=null;
+ await scanCatalog(db,table,id,ref,stats,(e,c)=>{
+  if(c!==lastSegment){segment=[];selected.push(segment);lastSegment=c;}
+  const [id,version,visibility,offset,length]=e;
+  keys.push({id,version,visibility});
+  if(!known.has(id)&&!id.startsWith('turn-'+turn+'-'))return;
+  segment.push({entry:e,pages:c.pages,prev:c.prev});
+  let pos=0;for(const [h,n] of c.pages){if(pos<offset+length&&pos+n>offset)needed.add(h);pos+=n;}
+ });
+ if(needed.size>32||needed.size>=ref.pages)return null;
+ const cache=new Map(),context=[];
+ for(const items of selected.reverse())for(const item of items)context.push(await fetchEntry(db,table,id,item,cache,stats));
+ return {keys,context,stats:{...stats,totalPages:ref.pages}};
+}
+
+// Verify the index independently of the full body audit.
+export async function verifyArchiveIndex(db,table,id,ref){
+ validateArchiveRef(ref);if(ref.index)await scanCatalog(db,table,id,ref,{indexPages:0},()=>{});
 }
