@@ -2772,3 +2772,71 @@ test('Telegram external diagnostics distinguish unconfigured R2 from successful 
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);assert.equal(bucket.objects.size,0);
  }finally{DB.sql.close()}
 });
+
+test('Scheduled backup evidence counts real slots once, reports failures, gaps and recovery; diagnostics cannot create evidence',async()=>{
+ const {monitoredExternalBackup,backupHealth}=await import('./backup-health.js');
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};
+ const base=1800000000000,slot=900000;
+ try{
+  assert.equal((await backupHealth(env,base)).status,'waiting');
+  assert.equal(DB.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name='mlw_external_health_v1'").get().n,0);
+  bucket.fail=true;await assert.rejects(()=>monitoredExternalBackup(env,base,()=>base+50));
+  bucket.fail=false;await monitoredExternalBackup(env,base,()=>base+100);
+  await monitoredExternalBackup(env,base,()=>base+200);
+  await monitoredExternalBackup(env,base+2*slot,()=>base+2*slot+100);
+  const h=await backupHealth(env,base+3*slot+100);
+  assert.equal(h.observed,2);assert.equal(h.expected,3);assert.equal(h.missing,1);assert.equal(h.successful,2);assert.equal(h.attemptFailures,1);assert.equal(h.fresh,true);
+  assert.equal(DB.sql.prepare('SELECT attempts FROM mlw_external_health_v1 WHERE slot=?').get(base).attempts,3);
+  assert.equal((await backupHealth(env,base+6*slot)).fresh,false);
+  await monitoredExternalBackup(env,base+8*86400000,()=>base+8*86400000+100);
+  assert.equal(DB.sql.prepare('SELECT count(*) n FROM mlw_external_health_v1').get().n,1);
+  assert.equal(DB.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name='mlw_players_v1'").get().n,0);
+ }finally{DB.sql.close()}
+});
+
+test('Separate cloud recovery drill denies alias and nonempty target, restores synthetic save into independent empty DB twice',async()=>{
+ const {separateRecoveryDiagnostics}=await import('./backup-health.js');
+ const DB=d1(),RECOVERY_DB=d1(),invalid=d1(),bucket=fakeR2(),env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};
+ try{
+  await assert.rejects(()=>separateRecoveryDiagnostics({...env,RECOVERY_DB:DB}));
+  await assert.rejects(()=>separateRecoveryDiagnostics({...env,RECOVERY_DB:{...DB}}));
+  invalid.sql.exec("CREATE TABLE unrelated (x TEXT); INSERT INTO unrelated VALUES ('keep')");
+  await assert.rejects(()=>separateRecoveryDiagnostics({...env,RECOVERY_DB:invalid}));
+  assert.equal(invalid.sql.prepare('SELECT x FROM unrelated').get().x,'keep');
+  for(let i=0;i<2;i++){const checks=await separateRecoveryDiagnostics(env);assert.equal(Object.keys(checks).length,9);assert.ok(Object.values(checks).every(Boolean));}
+  assert.equal(bucket.objects.size,0);
+  for(const db of [DB,RECOVERY_DB])assert.equal(db.sql.prepare('SELECT count(*) n FROM mlw_save_diagnostics_v1').get().n,0);
+  assert.equal(RECOVERY_DB.sql.prepare("SELECT purpose FROM mlw_recovery_marker_v1").get().purpose,'mlw-synthetic-recovery-v1');
+  assert.equal(RECOVERY_DB.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('mlw_players_v1','mlw_sandbox_v1')").get().n,0);
+ }finally{DB.sql.close();RECOVERY_DB.sql.close();invalid.sql.close()}
+});
+
+test('Telegram exposes read-only cron status and separate recovery only when isolated binding is provided',async()=>{
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),log=[],env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};let seq=15000;
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'health'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await click(button('diagnostics_backup_health'));assert.match(log.at(-1).text,/Пока нет/);
+  await click(button('diagnostics'));await click(button('diagnostics_separate_recovery'));assert.match(log.at(-1).text,/не подключена/);
+  env.RECOVERY_DB=RECOVERY_DB;await click(button('diagnostics'));await click(button('diagnostics_separate_recovery'));
+  assert.equal((log.at(-1).text.match(/✅/g)||[]).length,9);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+ }finally{DB.sql.close();RECOVERY_DB.sql.close()}
+});
+
+test('Synthetic scheduler endurance: 96 consecutive simulated 15-minute intervals keep one unchanged backup and no duplicate game turns',async()=>{
+ const {monitoredExternalBackup,backupHealth}=await import('./backup-health.js');
+ const {CANARY_ID}=await import('./external-backup.js'),{serverSave}=await import('./server-save.js');
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};
+ const base=1800000000000,slot=900000;
+ try{
+  for(let i=0;i<96;i++){const t=base+i*slot;const result=await monitoredExternalBackup(env,t,()=>t+100);assert.equal(result.status,i===0?'backed-up':'unchanged')}
+  const h=await backupHealth(env,base+96*slot);
+  assert.equal(h.hours,24);assert.equal(h.expected,96);assert.equal(h.successful,96);assert.equal(h.missing,0);assert.equal(h.failed,0);assert.equal(h.attemptFailures,0);assert.equal(h.fresh,true);
+  assert.equal(bucket.objects.size,1);assert.equal((await serverSave(DB).read(CANARY_ID)).state.simulation.turn,1);
+ }finally{DB.sql.close()}
+});
