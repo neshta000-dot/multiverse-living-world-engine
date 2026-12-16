@@ -2696,3 +2696,79 @@ test('Independent chunked backup rejects tampering, then exactly restores the la
   for(const t of [main,parts,backup,bp])assert.equal(DB.sql.prepare('SELECT COUNT(*) n FROM '+t+' WHERE test_id=?').get(id).n,0);
  }finally{DB.sql.close()}
 });
+
+function fakeR2(){
+ const objects=new Map();let n=0;
+ return {objects,fail:false,async get(key){const o=objects.get(key);return o?{size:Buffer.byteLength(o.body),etag:o.etag,text:async()=>o.body}:null},
+  async put(key,body,{onlyIf}={}){if(this.fail)throw Error('External unavailable');const o=objects.get(key);if(onlyIf?.etagDoesNotMatch==='*'&&o||onlyIf?.etagMatches!==undefined&&o?.etag!==onlyIf.etagMatches)return null;const next={body,etag:String(++n)};objects.set(key,next);return {etag:next.etag}},
+  async delete(key){objects.delete(key)}};
+}
+test('External R2 adapter restores exactly into entirely empty D1, rejects stale, tampered and unconfirmed copies',async()=>{
+ const {externalBackup,externalFixture}=await import('./external-backup.js');
+ const {serverSave}=await import('./server-save.js');
+ const a=d1(),b=d1(),c=d1(),bucket=fakeR2(),external=externalBackup(bucket),id='test-'+crypto.randomUUID();
+ try{
+  const source=serverSave(a,{archiveThreshold:1});await source.init();await source.create(id,externalFixture());
+  await external.sync(a,id);const initial=await external.read(id);
+  await external.restore(c,id,{confirmed:true,revision:0,checksum:initial.checksum});
+  await source.commit(id,0,10,{kind:'observe'});
+  bucket.fail=true;await assert.rejects(()=>external.sync(a,id));assert.equal((await external.read(id)).snapshot.revision,0);
+  bucket.fail=false;assert.equal((await external.sync(a,id)).status,'backed-up');
+  assert.equal((await external.sync(c,id)).status,'stale');
+  const saved=await external.read(id),expected=await source.exportExternal(id);
+  const [k,obj]=[...bucket.objects.entries()][0];
+  bucket.objects.set(k,{...obj,body:obj.body.replace('external-event-0','external-event-X')});
+  await assert.rejects(()=>external.restore(b,id,{confirmed:true,revision:1,checksum:saved.checksum}));
+  assert.equal(b.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get().n,0);
+  bucket.objects.set(k,obj);
+  // Destroy the source connection entirely; only external store survives.
+  a.sql.close();
+  await assert.rejects(()=>external.restore(b,id,{revision:1,checksum:saved.checksum}));
+  await external.restore(b,id,{confirmed:true,revision:1,checksum:saved.checksum});
+  const recovered=serverSave(b,{archiveThreshold:1});assert.deepEqual(await recovered.exportExternal(id),expected);
+  await assert.rejects(()=>external.restore(b,id,{confirmed:true,revision:1,checksum:saved.checksum}));
+  assert.equal((await recovered.commit(id,0,10,{kind:'wait',minutes:50})).status,'duplicate');
+  assert.equal((await recovered.commit(id,1,11,{kind:'wait',minutes:1})).status,'committed');
+  assert.equal((await recovered.read(id)).state.simulation.turn,2);
+ }finally{try{a.sql.close()}catch{}b.sql.close();c.sql.close()}
+});
+test('External diagnostic and automatic canary are isolated, retry after outage and never recreate lost D1',async()=>{
+ const {externalRecoveryDiagnostics,scheduledExternalBackup,CANARY_ID,externalBackup}=await import('./external-backup.js');
+ const {serverSave}=await import('./server-save.js');
+ const DB=d1(),empty=d1(),bucket=fakeR2();
+ try{
+  assert.equal((await scheduledExternalBackup({DB,BACKUP_BUCKET:bucket})).status,'disabled');
+  const env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};
+  bucket.fail=true;await assert.rejects(()=>scheduledExternalBackup(env));
+  bucket.fail=false;assert.equal((await scheduledExternalBackup(env)).status,'backed-up');
+  assert.equal((await scheduledExternalBackup(env)).status,'unchanged');
+  const store=serverSave(DB);assert.equal((await store.read(CANARY_ID)).state.simulation.turn,1);
+  await store.cleanup(Date.now()+2*86400000);assert.ok(await store.read(CANARY_ID));
+  const result=await externalRecoveryDiagnostics(DB,bucket);assert.ok(Object.values(result).every(Boolean),JSON.stringify(result));
+  assert.equal(bucket.objects.size,1);
+  assert.equal((await scheduledExternalBackup({...env,DB:empty})).status,'recovery-required');
+  assert.equal(await serverSave(empty).inspect(CANARY_ID),null);
+  const selected=await externalBackup(bucket).read(CANARY_ID);
+  assert.equal((await scheduledExternalBackup({...env,DB:empty,MLW_EXTERNAL_RESTORE_CONFIRM:'1:wrong'})).status,'recovery-required');
+  assert.equal((await scheduledExternalBackup({...env,DB:empty,MLW_EXTERNAL_RESTORE_CONFIRM:selected.snapshot.revision+':'+selected.checksum})).status,'restored');
+  assert.deepEqual(await serverSave(empty).exportExternal(CANARY_ID),selected.snapshot);
+  assert.equal(DB.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name='mlw_players_v1'").get().n,0);
+ }finally{DB.sql.close();empty.sql.close()}
+});
+
+test('Telegram external diagnostics distinguish unconfigured R2 from successful actual adapter checks',async()=>{
+ const DB=d1(),bucket=fakeR2(),log=[],env={DB};let seq=14000;
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'ext'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await click(button('diagnostics_external'));assert.match(log.at(-1).text,/R2 не подключён/);assert.doesNotMatch(log.at(-1).text,/✅/);
+  env.BACKUP_BUCKET=bucket;env.MLW_EXTERNAL_SYNTHETIC='enabled';
+  await click(button('diagnostics'));await click(button('diagnostics_external'));
+  assert.equal((log.at(-1).text.match(/✅/g)||[]).length,9);assert.doesNotMatch(log.at(-1).text,/❌/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);assert.equal(bucket.objects.size,0);
+ }finally{DB.sql.close()}
+});

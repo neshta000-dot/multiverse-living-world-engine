@@ -202,6 +202,22 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD,sel
    return (await persist(id,stmt,p)).meta.changes===1;
   },
   async read(id){return current(id,await row(id))},
+  // External export/import is intentionally restricted to disposable diagnostic
+  // state. Never export owner-bound sandbox, player rows, or raw Telegram data.
+  async exportExternal(id){
+   ensure(!owner&&idOk(id));const r=await row(id),x=await current(id,r);
+   if(x.archiveRef)await verifyArchiveIndex(db,ARCHIVE,id,x.archiveRef);
+   return {revision:x.revision,request:x.request,state:x.state,response:x.response,narration:x.narration??null};
+  },
+  async importExternal(id,snapshot,{confirmed}={}){
+   ensure(!owner&&idOk(id)&&confirmed===true,'Explicit synthetic restore confirmation required');
+   ensure(!await row(id)&&!await backupRow(id),'Restore target already exists');
+   const {revision,request,state,response,narration}=snapshot;
+   const p=await pack(id,revision,request,state,response,narration,true,null,archiveThreshold);
+   const stmt=db.prepare('INSERT OR IGNORE INTO '+TABLE+' (test_id,revision,last_request,current,checksum,previous,previous_checksum,touched) SELECT ?,?,?,?,?,NULL,NULL,? WHERE NOT EXISTS (SELECT 1 FROM '+BACKUP+' WHERE test_id=?)').bind(id,revision,request,p.payload,p.checksum,Date.now(),id);
+   ensure((await persist(id,stmt,p)).meta.changes===1,'Restore target already exists');
+   return current(id,await row(id));
+  },
   // Read-only isolated diagnostic API. No player/sandbox reads, writes, AI
   // calls or scene advancement. This is not a full integrity audit.
   async selectMemory(id,queries,{npcId=null}={}){
@@ -302,6 +318,6 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD,sel
   async remove(id){ensure(!owner);ensure(idOk(id));await db.batch([db.prepare('DELETE FROM '+TABLE+' WHERE test_id=?').bind(id),garbage(id),...[ARCHIVE,BACKUP,BACKUP_PARTS,BACKUP_ARCHIVE].map(table=>db.prepare('DELETE FROM '+table+' WHERE test_id=?').bind(id))]);return !await row(id)},
   // Only expired synthetic rows, never player data. If a Worker dies before
   // finally cleanup, the next manual diagnostic can remove the orphan.
-  async cleanup(now=Date.now()){ensure(!owner);await db.batch([db.prepare('DELETE FROM '+TABLE+' WHERE touched<?').bind(now-86400000),db.prepare('DELETE FROM '+PARTS+' WHERE NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+PARTS+'.test_id AND (head.current='+PARTS+'.manifest OR head.previous='+PARTS+'.manifest))'),db.prepare('DELETE FROM '+ARCHIVE+' WHERE NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+ARCHIVE+'.test_id)'),db.prepare('DELETE FROM '+BACKUP+' WHERE touched<?').bind(now-86400000),...[BACKUP_PARTS,BACKUP_ARCHIVE].map(table=>db.prepare('DELETE FROM '+table+' WHERE NOT EXISTS (SELECT 1 FROM '+BACKUP+' b WHERE b.test_id='+table+'.test_id)'))]);}
+  async cleanup(now=Date.now()){ensure(!owner);await db.batch([db.prepare('DELETE FROM '+TABLE+' WHERE touched<? AND test_id<>?').bind(now-86400000,'test-50aa0000-0000-4000-8000-000000000001'),db.prepare('DELETE FROM '+PARTS+' WHERE NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+PARTS+'.test_id AND (head.current='+PARTS+'.manifest OR head.previous='+PARTS+'.manifest))'),db.prepare('DELETE FROM '+ARCHIVE+' WHERE NOT EXISTS (SELECT 1 FROM '+TABLE+' AS head WHERE head.test_id='+ARCHIVE+'.test_id)'),db.prepare('DELETE FROM '+BACKUP+' WHERE touched<? AND test_id<>?').bind(now-86400000,'test-50aa0000-0000-4000-8000-000000000001'),...[BACKUP_PARTS,BACKUP_ARCHIVE].map(table=>db.prepare('DELETE FROM '+table+' WHERE NOT EXISTS (SELECT 1 FROM '+BACKUP+' b WHERE b.test_id='+table+'.test_id)'))]);}
  };
 }
