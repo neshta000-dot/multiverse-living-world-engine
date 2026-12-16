@@ -65,6 +65,90 @@ export function externalBackup(bucket){
   }
  };
 }
+// Independent immutable revision objects. Never overwrite a revision even
+// when its contents are damaged; an operator must select a verified copy.
+const versionKey=(id,revision)=>{
+ ensure(validId(id)&&integer(revision),'Invalid diagnostic revision');
+ return 'mlw/diagnostic-versions-v1/'+id+'/rev-'+revision+'.json';
+};
+export function versionedExternalBackup(bucket){
+ ensure(bucket&&typeof bucket.get==='function'&&typeof bucket.put==='function','R2 not configured');
+ return {
+  async read(id,revision){
+   const object=await bucket.get(versionKey(id,revision));
+   if(!object)return null;
+   const saved=await unpack(id,object);
+   ensure(saved.snapshot.revision===revision,'External revision key mismatch');
+   return saved;
+  },
+  async sync(db,id){
+   versionKey(id,0); // reject non-diagnostic IDs before reading D1
+   const snapshot=await serverSave(db).exportExternal(id);
+   const body=await pack(id,snapshot),checksum=JSON.parse(body).checksum;
+   const revision=snapshot.revision,k=versionKey(id,revision);
+   const written=await bucket.put(k,body,{onlyIf:{etagDoesNotMatch:'*'}});
+   const verified=await this.read(id,revision);
+   ensure(verified&&verified.checksum===checksum,'Conflicting or unverified immutable revision');
+   return {status:written?'backed-up':'unchanged',revision,checksum};
+  },
+  async restore(db,id,{confirmed=false,revision,checksum}={}){
+   ensure(confirmed===true,'Explicit version restore confirmation required');
+   const saved=await this.read(id,revision);
+   ensure(saved&&saved.checksum===checksum,'External version selection changed');
+   const store=serverSave(db,{archiveThreshold:1});await store.init();
+   return store.importExternal(id,saved.snapshot,{confirmed:true});
+  },
+  async removeDiagnostic(id,revisions){
+   ensure(id!==CANARY_ID&&Array.isArray(revisions)&&revisions.length<=32,'Invalid diagnostic cleanup');
+   const keys=revisions.map(r=>versionKey(id,r));
+   for(const k of keys)await bucket.delete(k);
+   for(const k of keys)if(await bucket.get(k))return false;
+   return true;
+  }
+ };
+}
+// Destructive checks only on a fresh, randomly named temporary fixture.
+export async function versionedRecoveryDiagnostics(db,bucket){
+ const id='test-'+crypto.randomUUID(),store=serverSave(db,{archiveThreshold:1});
+ const head=externalBackup(bucket),versions=versionedExternalBackup(bucket),revisions=[0,1,2];
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const rejected=async f=>{try{await f();return false}catch{return true}};
+ const copies=[];
+ let checks,clean=false;
+ await store.init();
+ ensure(!await bucket.get(key(id)),'Diagnostic head already exists');
+ for(const r of revisions)ensure(!await bucket.get(versionKey(id,r)),'Diagnostic version already exists');
+ ensure(await store.create(id,externalFixture()),'Diagnostic ID already exists');
+ try{
+  for(const r of revisions){
+   if(r)ensure((await store.commit(id,r-1,9+r,r===1?{kind:'observe'}:{kind:'wait',minutes:1})).status==='committed','Synthetic turn failed');
+   ensure((await versions.sync(db,id)).status==='backed-up','Version not written');
+   await head.sync(db,id);
+   copies.push(await versions.read(id,r));
+  }
+  const expected=await store.exportExternal(id),latest=copies[2],old=await versions.read(id,0);
+  const repeat=await versions.sync(db,id);
+  // Damage only the temporary mutable head, never a preexisting save.
+  await bucket.put(key(id),'invalid diagnostic data');
+  const corrupt=await rejected(()=>head.read(id));
+  const independent=same((await versions.read(id,2)).snapshot,expected);
+  const refusedExisting=await rejected(()=>versions.restore(db,id,{confirmed:true,revision:2,checksum:latest.checksum}));
+  await store.remove(id);
+  const lost=await store.inspect(id)===null;
+  const denied=await rejected(()=>versions.restore(db,id,{revision:2,checksum:latest.checksum}));
+  const wrong=await rejected(()=>versions.restore(db,id,{confirmed:true,revision:2,checksum:old.checksum}));
+  const missing=await rejected(()=>versions.restore(db,id,{confirmed:true,revision:3,checksum:latest.checksum}));
+  await versions.restore(db,id,{confirmed:true,revision:2,checksum:latest.checksum});
+  const exact=same(await store.exportExternal(id),expected);
+  const duplicate=await store.commit(id,1,11,{kind:'wait',minutes:50});
+  const next=await store.commit(id,2,12,{kind:'wait',minutes:1});
+  checks={retained:copies.every((v,i)=>v.snapshot.revision===i)&&same(old.snapshot,copies[0].snapshot)&&same((await versions.read(id,1)).snapshot,copies[1].snapshot),idempotent:repeat.status==='unchanged',corrupt,independent,nonOverwrite:refusedExisting,lost,confirmation:denied&&wrong&&missing,exact,continued:duplicate.status==='duplicate'&&next.status==='committed'};
+ }finally{
+  const results=await Promise.allSettled([store.remove(id),head.removeDiagnostic(id),versions.removeDiagnostic(id,revisions)]);
+  clean=results.every(r=>r.status==='fulfilled'&&r.value===true);
+ }
+ return {...checks,clean};
+}
 export function externalFixture(){
  const s={storyStatus:'active',story_id:'synthetic-server-save',confirmed:true,consentAt:'synthetic',memory:newMemory(),simulation:compileWorld(generateWorld({seed:77,genre:'fantasy',era:'late',timeline:'canonical'}))};
  s.memory.archive=[{summary:'External synthetic fixture',records:Array.from({length:240},(_,i)=>({id:'external-event-'+i,version:1,game_time:'День 1 00:00',text:'Искусственная архивная запись 🧪 '.repeat(80),status:'observed',visibility:'player',refs:i?['external-event-'+(i-1)]:[],kind:'world'}))}];

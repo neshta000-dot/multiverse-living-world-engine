@@ -2840,3 +2840,50 @@ test('Synthetic scheduler endurance: 96 consecutive simulated 15-minute interval
   assert.equal(bucket.objects.size,1);assert.equal((await serverSave(DB).read(CANARY_ID)).state.simulation.turn,1);
  }finally{DB.sql.close()}
 });
+
+test('Immutable external revisions survive head corruption and refuse conflicts, missing versions or existing targets',async()=>{
+ const {versionedExternalBackup,externalFixture,versionedRecoveryDiagnostics,CANARY_ID}=await import('./external-backup.js');
+ const {serverSave}=await import('./server-save.js');
+ const DB=d1(),target=d1(),bucket=fakeR2(),versions=versionedExternalBackup(bucket),id='test-'+crypto.randomUUID();
+ try{
+  const checks=await versionedRecoveryDiagnostics(DB,bucket);
+  assert.equal(Object.keys(checks).length,10);assert.ok(Object.values(checks).every(Boolean),JSON.stringify(checks));assert.equal(bucket.objects.size,0);
+  const source=serverSave(DB,{archiveThreshold:1});await source.init();await source.create(id,externalFixture());
+  await versions.sync(DB,id);const first=await versions.read(id,0),k=[...bucket.objects.keys()][0];
+  assert.equal((await versions.sync(DB,id)).status,'unchanged');
+  await source.commit(id,0,10,{kind:'observe'});
+  bucket.fail=true;await assert.rejects(()=>versions.sync(DB,id));bucket.fail=false;
+  assert.equal((await versions.read(id,0)).checksum,first.checksum);assert.equal(await versions.read(id,1),null);
+  await versions.sync(DB,id);const second=await versions.read(id,1);
+  // Corruption of one immutable revision must not cause replacement or fallback.
+  await bucket.put(k,'damaged');await assert.rejects(()=>versions.read(id,0));
+  await assert.rejects(()=>versions.restore(target,id,{confirmed:true,revision:0,checksum:first.checksum}));
+  assert.equal(target.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE type='table'").get().n,0);
+  await versions.restore(target,id,{confirmed:true,revision:1,checksum:second.checksum});
+  assert.deepEqual(await serverSave(target).exportExternal(id),second.snapshot);
+  assert.equal(bucket.objects.get(k).body,'damaged');
+  await assert.rejects(()=>versions.removeDiagnostic(CANARY_ID,[0]));
+  assert.ok(await versions.removeDiagnostic(id,[0,1]));
+ }finally{DB.sql.close();target.sql.close()}
+});
+
+test('Telegram version diagnostics run only synthetic data, preserve profile and leave scheduled backup untouched',async()=>{
+ const {scheduledExternalBackup}=await import('./external-backup.js');
+ const DB=d1(),bucket=fakeR2(),log=[],env={DB};let seq=16000;
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'versions'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await click(button('diagnostics_backup_versions'));assert.match(log.at(-1).text,/R2 не подключён/);assert.doesNotMatch(log.at(-1).text,/✅/);
+  env.BACKUP_BUCKET=bucket;env.MLW_EXTERNAL_SYNTHETIC='enabled';await scheduledExternalBackup(env);
+  const before=[...bucket.objects.entries()];
+  await click(button('diagnostics'));await click(button('diagnostics_backup_versions'));
+  assert.equal((log.at(-1).text.match(/✅/g)||[]).length,10,log.at(-1).text);
+  assert.doesNotMatch(log.at(-1).text,/❌/);
+  assert.deepEqual([...bucket.objects.entries()],before);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+ }finally{DB.sql.close()}
+});
