@@ -8,6 +8,7 @@ const PREFIX='mlw/diagnostic-external-v1/';
 const FORMAT='mlw-external-synthetic-v1';
 const LIMIT=16*1024*1024; // explicit operational bound, never truncate history
 const enc=new TextEncoder();
+export const VERSION_CANARY_ID='test-50aa0000-0000-4000-8000-000000000002';
 export const CANARY_ID='test-50aa0000-0000-4000-8000-000000000001';
 const ensure=(v,m)=>{if(!v)throw Error(m)};
 const validId=id=>typeof id==='string'&&/^test-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(id);
@@ -60,7 +61,7 @@ export function externalBackup(bucket){
    return store.importExternal(id,saved.snapshot,{confirmed:true});
   },
   async removeDiagnostic(id){
-   ensure(id!==CANARY_ID,'Scheduled backup cannot be removed by diagnostics');
+   ensure(id!==CANARY_ID&&id!==VERSION_CANARY_ID,'Scheduled backup cannot be removed by diagnostics');
    await bucket.delete(key(id));return !await bucket.get(key(id));
   }
  };
@@ -99,7 +100,7 @@ export function versionedExternalBackup(bucket){
    return store.importExternal(id,saved.snapshot,{confirmed:true});
   },
   async removeDiagnostic(id,revisions){
-   ensure(id!==CANARY_ID&&Array.isArray(revisions)&&revisions.length<=32,'Invalid diagnostic cleanup');
+   ensure(id!==CANARY_ID&&id!==VERSION_CANARY_ID&&Array.isArray(revisions)&&revisions.length<=32,'Invalid diagnostic cleanup');
    const keys=revisions.map(r=>versionKey(id,r));
    for(const k of keys)await bucket.delete(k);
    for(const k of keys)if(await bucket.get(k))return false;
@@ -174,6 +175,74 @@ export async function scheduledExternalBackup(env){
  // later cron retries sync without advancing time or duplicating the turn.
  if(current.revision===0)await source.commit(CANARY_ID,0,1,{kind:'observe'});
  return external.sync(env.DB,CANARY_ID);
+}
+
+// Bounded automatic revision series, separate from the existing health canary.
+// The R2 catalog is reconstructed from the objects themselves, without D1.
+const AUTO_REVISIONS=3,AUTO_SLOT=15*60*1000;
+export async function automaticVersionCatalog(env){
+ if(env.MLW_EXTERNAL_SYNTHETIC!=='enabled'||env.MLW_EXTERNAL_VERSIONS!=='enabled'||!env.BACKUP_BUCKET)return {status:'disabled',entries:[]};
+ const bucket=env.BACKUP_BUCKET,versions=versionedExternalBackup(bucket);
+ ensure(typeof bucket.list==='function','R2 listing unavailable');
+ const prefix=versionKey(VERSION_CANARY_ID,0).replace(/rev-0\.json$/,''),keys=new Map(),cursors=new Set();
+ let cursor,pages=0;
+ do{
+  ensure(++pages<=8,'Catalog pagination limit');
+  const page=await bucket.list({prefix,limit:16,...(cursor?{cursor}:{})});
+  ensure(Array.isArray(page.objects)&&typeof page.truncated==='boolean','Invalid catalog page');
+  for(const obj of page.objects){
+   ensure(typeof obj.key==='string'&&obj.key.startsWith(prefix),'Unexpected catalog key');
+   const m=/^rev-(0|[1-9]\d*)\.json$/.exec(obj.key.slice(prefix.length));
+   ensure(m&&integer(Number(m[1]))&&Number(m[1])<AUTO_REVISIONS&&!keys.has(Number(m[1])),'Unexpected or duplicate catalog revision');
+   keys.set(Number(m[1]),obj);
+  }
+  cursor=undefined;
+  if(page.truncated){ensure(typeof page.cursor==='string'&&page.cursor&&!cursors.has(page.cursor),'Invalid catalog cursor');cursor=page.cursor;cursors.add(cursor)}
+ }while(cursor);
+ const entries=[];
+ for(let revision=0;revision<AUTO_REVISIONS;revision++){
+  if(!keys.has(revision)){entries.push({revision,status:'missing'});continue}
+  try{
+   const saved=await versions.read(VERSION_CANARY_ID,revision);
+   ensure(saved,'Listed revision unavailable');
+   entries.push({revision,status:'verified',checksum:saved.checksum,bytes:keys.get(revision).size});
+  }catch{entries.push({revision,status:'unverified'})}
+ }
+ const verified=entries.filter(e=>e.status==='verified').length;
+ return {status:verified===AUTO_REVISIONS?'ready':entries.some(e=>e.status==='unverified')?'unverified':keys.size?'incomplete':'empty',entries,verified,listed:keys.size};
+}
+
+export async function scheduledVersionBackup(env,scheduledTime){
+ if(env.MLW_EXTERNAL_SYNTHETIC!=='enabled'||env.MLW_EXTERNAL_VERSIONS!=='enabled'||!env.BACKUP_BUCKET)return {status:'disabled'};
+ ensure(integer(scheduledTime),'Invalid synthetic version schedule');
+ const request=Math.floor(scheduledTime/AUTO_SLOT),id=VERSION_CANARY_ID;
+ const source=serverSave(env.DB,{archiveThreshold:1}),versions=versionedExternalBackup(env.BACKUP_BUCKET);
+ const catalog=await automaticVersionCatalog(env);
+ ensure(catalog.status!=='unverified','Unverified immutable backup');
+ await source.init();
+ const existing=await source.inspect(id);
+ // A remaining external revision is evidence of an existing history; never
+ // regenerate D1 or implicitly fall back when that history is missing.
+ if(!existing&&catalog.listed)return {status:'recovery-required'};
+ if(!existing)ensure(await source.create(id,externalFixture()),'Synthetic version creation conflict');
+ let current=await source.exportExternal(id);
+ ensure(current.revision<AUTO_REVISIONS,'Unexpected automatic version revision');
+ ensure(catalog.entries.every(e=>e.revision<=current.revision||e.status==='missing'),'External version newer than D1');
+ ensure(catalog.entries.filter(e=>e.revision<current.revision).every(e=>e.status==='verified'),'Previous immutable revision missing');
+ const known=catalog.entries[current.revision];
+ if(known.status==='verified'){
+  const checksum=JSON.parse(await pack(id,current)).checksum;
+  ensure(checksum===known.checksum,'D1 conflicts with immutable revision');
+ }else await versions.sync(env.DB,id);
+ // A new accepted artificial turn is not allowed until its predecessor
+ // has an independently verified copy. Repeated slots cannot advance time.
+ if(current.revision<AUTO_REVISIONS-1&&request>current.request){
+  const result=await source.commit(id,current.revision,request,current.revision===0?{kind:'observe'}:{kind:'wait',minutes:1});
+  ensure(['committed','duplicate'].includes(result.status),'Automatic synthetic turn conflict');
+  await versions.sync(env.DB,id);
+  current=await source.exportExternal(id);
+ }
+ return {status:current.revision===AUTO_REVISIONS-1?'complete':'in-progress',revision:current.revision};
 }
 
 // Live diagnostic simulates total loss of one artificial save by removing

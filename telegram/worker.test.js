@@ -2701,7 +2701,8 @@ function fakeR2(){
  const objects=new Map();let n=0;
  return {objects,fail:false,async get(key){const o=objects.get(key);return o?{size:Buffer.byteLength(o.body),etag:o.etag,text:async()=>o.body}:null},
   async put(key,body,{onlyIf}={}){if(this.fail)throw Error('External unavailable');const o=objects.get(key);if(onlyIf?.etagDoesNotMatch==='*'&&o||onlyIf?.etagMatches!==undefined&&o?.etag!==onlyIf.etagMatches)return null;const next={body,etag:String(++n)};objects.set(key,next);return {etag:next.etag}},
-  async delete(key){objects.delete(key)}};
+  async delete(key){objects.delete(key)},
+  pageSize:16,async list({prefix='',limit=16,cursor}={}){const keys=[...objects.keys()].filter(k=>k.startsWith(prefix)).sort(),start=cursor?Number(cursor):0,end=Math.min(keys.length,start+Math.min(limit,this.pageSize));return {objects:keys.slice(start,end).map(key=>({key,size:Buffer.byteLength(objects.get(key).body)})),truncated:end<keys.length,...(end<keys.length?{cursor:String(end)}:{})}}};
 }
 test('External R2 adapter restores exactly into entirely empty D1, rejects stale, tampered and unconfirmed copies',async()=>{
  const {externalBackup,externalFixture}=await import('./external-backup.js');
@@ -2885,5 +2886,104 @@ test('Telegram version diagnostics run only synthetic data, preserve profile and
   assert.doesNotMatch(log.at(-1).text,/❌/);
   assert.deepEqual([...bucket.objects.entries()],before);
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+ }finally{DB.sql.close()}
+});
+
+test('Automatic immutable series: retry failed write, bounded scheduled turns, paginated catalog and no automatic recreation',async()=>{
+ const {scheduledVersionBackup,automaticVersionCatalog,versionedExternalBackup,VERSION_CANARY_ID,CANARY_ID}=await import('./external-backup.js');
+ const {monitoredExternalBackup,backupHealth}=await import('./backup-health.js');
+ const {serverSave}=await import('./server-save.js');
+ const DB=d1(),lost=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled'},base=1800000000000,slot=900000;
+ const versions=versionedExternalBackup(bucket);bucket.pageSize=1;
+ try{
+  assert.equal((await scheduledVersionBackup({...env,MLW_EXTERNAL_VERSIONS:'disabled'},base)).status,'disabled');
+  assert.equal((await automaticVersionCatalog(env)).status,'empty');
+  await monitoredExternalBackup(env,base,()=>base+100);
+  const oldBefore=await serverSave(DB).exportExternal(CANARY_ID);
+  bucket.fail=true;await assert.rejects(()=>scheduledVersionBackup(env,base));
+  assert.equal((await serverSave(DB).read(VERSION_CANARY_ID)).revision,0);
+  bucket.fail=false;assert.equal((await scheduledVersionBackup(env,base)).revision,1);
+  assert.equal((await scheduledVersionBackup(env,base)).revision,1);
+  assert.equal((await automaticVersionCatalog(env)).verified,2);
+  assert.equal((await scheduledVersionBackup(env,base+slot)).revision,2);
+  const catalog=await automaticVersionCatalog(env);
+  assert.equal(catalog.status,'ready');assert.deepEqual(catalog.entries.map(e=>e.revision),[0,1,2]);assert.equal(catalog.verified,3);
+  const before=[...bucket.objects.entries()];
+  for(let i=2;i<8;i++)assert.equal((await scheduledVersionBackup(env,base+i*slot)).status,'complete');
+  assert.deepEqual([...bucket.objects.entries()],before);
+  assert.deepEqual(await serverSave(DB).exportExternal(CANARY_ID),oldBefore);
+  assert.equal((await backupHealth(env,base+slot)).expected,1);
+  assert.equal((await scheduledVersionBackup({...env,DB:lost},base+slot)).status,'recovery-required');
+  assert.equal(await serverSave(lost).inspect(VERSION_CANARY_ID),null);
+  const key=before.find(([k])=>k.includes(VERSION_CANARY_ID)&&k.endsWith('/rev-0.json'))[0];
+  const good=bucket.objects.get(key);await bucket.put(key,'damaged');
+  assert.equal((await automaticVersionCatalog(env)).entries[0].status,'unverified');
+  await assert.rejects(()=>scheduledVersionBackup(env,base+slot));
+  assert.equal(bucket.objects.get(key).body,'damaged');
+  bucket.objects.set(key,good);await bucket.delete(key);
+  assert.equal((await automaticVersionCatalog(env)).entries[0].status,'missing');
+  await assert.rejects(()=>scheduledVersionBackup(env,base+slot));
+  assert.equal(await versions.read(VERSION_CANARY_ID,0),null);
+  await assert.rejects(()=>versions.removeDiagnostic(VERSION_CANARY_ID,[1,2]));
+  assert.equal((await serverSave(DB).read(VERSION_CANARY_ID)).state.simulation.turn,2);
+ }finally{DB.sql.close();lost.sql.close()}
+});
+
+test('Automatic version catalog is read-only in Telegram and distinguishes incomplete, valid and damaged series',async()=>{
+ const {scheduledVersionBackup,VERSION_CANARY_ID}=await import('./external-backup.js');
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'},log=[];let seq=17000;
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'cat'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await click(button('diagnostics_version_catalog'));assert.match(log.at(-1).text,/не включены/);
+  env.MLW_EXTERNAL_VERSIONS='enabled';
+  await click(button('diagnostics'));await click(button('diagnostics_version_catalog'));assert.match(log.at(-1).text,/Проверено 0 из 3/);
+  assert.equal(bucket.objects.size,0);
+  await scheduledVersionBackup(env,1800000000000);await scheduledVersionBackup(env,1800000900000);
+  const before=[...bucket.objects.entries()];
+  await click(button('diagnostics'));await click(button('diagnostics_version_catalog'));assert.match(log.at(-1).text,/Проверено 3 из 3/);assert.equal((log.at(-1).text.match(/✅/g)||[]).length,3);
+  assert.deepEqual([...bucket.objects.entries()],before);
+  await bucket.put(before.find(([k])=>k.includes(VERSION_CANARY_ID)&&k.endsWith('/rev-1.json'))[0],'bad data');
+  await click(button('diagnostics'));await click(button('diagnostics_version_catalog'));assert.match(log.at(-1).text,/Проверено 2 из 3/);assert.match(log.at(-1).text,/❌/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+ }finally{DB.sql.close()}
+});
+
+test('Automatic revision retry after accepted turn and failed R2 write repairs only the unbacked current revision',async()=>{
+ const {scheduledVersionBackup,automaticVersionCatalog,VERSION_CANARY_ID}=await import('./external-backup.js');
+ const {serverSave}=await import('./server-save.js');
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled'},base=1800000000000;
+ const put=bucket.put.bind(bucket);let fail=true;
+ bucket.put=async(key,...args)=>{if(fail&&key.includes(VERSION_CANARY_ID)&&key.endsWith('/rev-1.json'))throw Error('Simulated outage after D1 commit');return put(key,...args)};
+ try{
+  await assert.rejects(()=>scheduledVersionBackup(env,base));
+  assert.equal((await automaticVersionCatalog(env)).verified,1);
+  const accepted=await serverSave(DB).exportExternal(VERSION_CANARY_ID);
+  assert.equal(accepted.revision,1);
+  fail=false;
+  assert.equal((await scheduledVersionBackup(env,base)).revision,1);
+  assert.deepEqual(await serverSave(DB).exportExternal(VERSION_CANARY_ID),accepted);
+  assert.equal((await automaticVersionCatalog(env)).verified,2);
+  assert.equal((await scheduledVersionBackup(env,base+900000)).revision,2);
+  assert.equal((await automaticVersionCatalog(env)).status,'ready');
+ }finally{DB.sql.close()}
+});
+
+test('Worker scheduled entry executes both separate synthetic backup series without Telegram credentials',async()=>{
+ const {automaticVersionCatalog,CANARY_ID,VERSION_CANARY_ID}=await import('./external-backup.js');
+ const {backupHealth}=await import('./backup-health.js'),{serverSave}=await import('./server-save.js');
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled'},slot=900000,base=Math.floor(Date.now()/slot)*slot;
+ try{
+  await worker.scheduled({scheduledTime:base},env);
+  await worker.scheduled({scheduledTime:base+slot},env);
+  assert.equal((await automaticVersionCatalog(env)).status,'ready');
+  assert.equal((await serverSave(DB).read(CANARY_ID)).state.simulation.turn,1);
+  assert.equal((await serverSave(DB).read(VERSION_CANARY_ID)).state.simulation.turn,2);
+  assert.equal((await backupHealth(env,base+2*slot)).successful,2);
+  assert.equal(DB.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name='mlw_players_v1'").get().n,0);
  }finally{DB.sql.close()}
 });
