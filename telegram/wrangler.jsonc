@@ -8,6 +8,10 @@
   "observability": { "enabled": false },
   "triggers": {"crons": ["*/15 * * * *"]},
   "ai": { "binding": "AI" },
+  "vars": { "MLW_EXTERNAL_SYNTHETIC": "enabled" },
+  "r2_buckets": [
+    { "binding": "BACKUP_BUCKET", "bucket_name": "mlw-synthetic-backup" }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
