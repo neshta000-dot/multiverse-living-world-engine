@@ -2987,3 +2987,84 @@ test('Worker scheduled entry executes both separate synthetic backup series with
   assert.equal(DB.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name='mlw_players_v1'").get().n,0);
  }finally{DB.sql.close()}
 });
+
+test('Independent mirror survives total synthetic primary and R2 loss without regeneration, verifies and restores all three revisions',async()=>{
+ const {automaticVersionCatalog,VERSION_CANARY_ID,CANARY_ID}=await import('./external-backup.js');
+ const {independentMirrorCatalog,independentRecoveryDiagnostics,scheduledVersionAndMirror,syncIndependentMirror}=await import('./independent-backup.js');
+ const {serverSave}=await import('./server-save.js');
+ const DB=d1(),RECOVERY_DB=d1(),lost=d1(),bucket=fakeR2(),emptyBucket=fakeR2(),slot=900000,base=Math.floor(Date.now()/slot)*slot;
+ const flags={MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled',MLW_INDEPENDENT_MIRROR:'enabled'},env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,...flags};
+ const isolated={RECOVERY_DB,...flags};
+ try{
+  assert.equal((await independentMirrorCatalog(isolated)).verified,0);
+  for(let i=0;i<3;i++)await worker.scheduled({scheduledTime:base+i*slot},env);
+  const catalog=await independentMirrorCatalog(isolated),r2=await automaticVersionCatalog(env);
+  assert.equal(catalog.status,'ready');
+  assert.deepEqual(catalog.entries.map(e=>e.checksum),r2.entries.map(e=>e.checksum));
+  assert.ok(catalog.entries.every(e=>e.parts>=3));
+  await syncIndependentMirror(env,base+3*slot);
+  assert.deepEqual(await independentMirrorCatalog(isolated),catalog);
+  await serverSave(DB).cleanup(Date.now()+2*86400000);
+  assert.ok(await serverSave(DB).inspect(VERSION_CANARY_ID));assert.ok(await serverSave(DB).inspect(CANARY_ID));
+  await assert.rejects(()=>scheduledVersionAndMirror({...env,DB:lost,BACKUP_BUCKET:emptyBucket},base+4*slot),/recovery required/);
+  assert.equal(await serverSave(lost).inspect(VERSION_CANARY_ID),null);assert.equal(emptyBucket.objects.size,0);
+  // Only mocks: remove all R2 data, then deny any access to R2 or primary.
+  bucket.objects.clear();
+  const checks=await independentRecoveryDiagnostics(isolated);
+  assert.equal(Object.keys(checks).length,8);assert.ok(Object.values(checks).every(Boolean),JSON.stringify(checks));
+  assert.deepEqual(await independentMirrorCatalog(isolated),catalog);
+  assert.equal(RECOVERY_DB.sql.prepare('SELECT count(*) n FROM mlw_save_diagnostics_v1').get().n,0);
+  const part=RECOVERY_DB.sql.prepare('SELECT body FROM mlw_independent_mirror_parts_v1 WHERE revision=2 AND part=0').get();
+  RECOVERY_DB.sql.prepare('UPDATE mlw_independent_mirror_parts_v1 SET body=? WHERE revision=2 AND part=0').run('corrupt');
+  assert.equal((await independentMirrorCatalog(isolated)).entries[2].status,'unverified');
+  await assert.rejects(()=>independentRecoveryDiagnostics(isolated));
+  assert.equal(RECOVERY_DB.sql.prepare('SELECT body FROM mlw_independent_mirror_parts_v1 WHERE revision=2 AND part=0').get().body,'corrupt');
+  RECOVERY_DB.sql.prepare('UPDATE mlw_independent_mirror_parts_v1 SET body=? WHERE revision=2 AND part=0').run(part.body);
+  assert.deepEqual(await independentMirrorCatalog(isolated),catalog);
+  await assert.rejects(()=>syncIndependentMirror({...env,RECOVERY_DB:DB},base));
+  await assert.rejects(()=>syncIndependentMirror({...env,RECOVERY_DB:{...DB}},base));
+ }finally{DB.sql.close();RECOVERY_DB.sql.close();lost.sql.close()}
+});
+
+test('Independent mirror batch failure is atomic and retry preserves the original checksum',async()=>{
+ const {scheduledVersionAndMirror,independentMirrorCatalog}=await import('./independent-backup.js');
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled',MLW_INDEPENDENT_MIRROR:'enabled'},base=1800000000000;
+ const prepare=RECOVERY_DB.prepare.bind(RECOVERY_DB);let fail=true;
+ RECOVERY_DB.prepare=q=>{const stmt=prepare(q);if(fail&&q.startsWith('INSERT OR IGNORE INTO mlw_independent_mirror_parts_v1'))stmt.runSync=()=>{throw Error('Simulated failed part')};return stmt};
+ try{
+  await assert.rejects(()=>scheduledVersionAndMirror(env,base),/failed part/);
+  assert.equal((await independentMirrorCatalog(env)).verified,0);
+  assert.equal(RECOVERY_DB.sql.prepare('SELECT count(*) n FROM mlw_independent_mirror_v1').get().n,0);
+  assert.equal(RECOVERY_DB.sql.prepare('SELECT count(*) n FROM mlw_independent_mirror_parts_v1').get().n,0);
+  fail=false;await scheduledVersionAndMirror(env,base);
+  assert.equal((await independentMirrorCatalog(env)).verified,1);
+ }finally{DB.sql.close();RECOVERY_DB.sql.close()}
+});
+
+test('Independent mirror Telegram panels show only verified synthetic results and preserve user state',async()=>{
+ const {scheduledVersionAndMirror}=await import('./independent-backup.js');
+ const {separateRecoveryDiagnostics}=await import('./backup-health.js');
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled'},log=[];let seq=18000;
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'mirror'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  await click(button('diagnostics_independent_mirror'));assert.match(log.at(-1).text,/не подключено или не включено/);
+  env.MLW_INDEPENDENT_MIRROR='enabled';
+  await click(button('diagnostics'));await click(button('diagnostics_independent_restore'));assert.match(log.at(-1).text,/Проверено 0 из 3/);
+  const base=1800000000000;
+  for(let i=0;i<3;i++)await scheduledVersionAndMirror(env,base+i*900000);
+  const before=[...bucket.objects.entries()];
+  // Existing recovery drill remains compatible with the new tables.
+  assert.ok(Object.values(await separateRecoveryDiagnostics(env)).every(Boolean));
+  assert.deepEqual([...bucket.objects.entries()],before);
+  delete env.BACKUP_BUCKET;
+  await click(button('diagnostics'));await click(button('diagnostics_independent_mirror'));assert.match(log.at(-1).text,/Проверено 3 из 3/);
+  await click(button('diagnostics'));await click(button('diagnostics_independent_restore'));assert.equal((log.at(-1).text.match(/✅/g)||[]).length,8);assert.match(log.at(-1).text,/Личная история не запущена/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+  assert.deepEqual([...bucket.objects.entries()],before);
+ }finally{DB.sql.close();RECOVERY_DB.sql.close()}
+});

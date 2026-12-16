@@ -29,6 +29,13 @@ const unpack=async(id,object)=>{
  ensure(format===FORMAT&&source===id&&integer(snapshot?.revision)&&integer(snapshot?.request,-1)&&snapshot?.state?.story_id==='synthetic-server-save'&&snapshot.state.consentAt==='synthetic','Invalid external backup');
  return {snapshot,checksum:outer.checksum,etag:object.etag};
 };
+// Shared envelope encoding for an independent storage provider. The exact
+// R2 checksum remains the authority for the copied synthetic revision.
+export async function encodeExternalSnapshot(id,snapshot){key(id);return pack(id,snapshot)}
+export async function decodeExternalSnapshot(id,body){
+ key(id);ensure(typeof body==='string','Invalid external body');
+ return unpack(id,{size:enc.encode(body).length,text:async()=>body});
+}
 export function externalBackup(bucket){
  ensure(bucket&&typeof bucket.get==='function'&&typeof bucket.put==='function','R2 not configured');
  return {
@@ -212,7 +219,7 @@ export async function automaticVersionCatalog(env){
  return {status:verified===AUTO_REVISIONS?'ready':entries.some(e=>e.status==='unverified')?'unverified':keys.size?'incomplete':'empty',entries,verified,listed:keys.size};
 }
 
-export async function scheduledVersionBackup(env,scheduledTime){
+export async function scheduledVersionBackup(env,scheduledTime,{knownIndependent=false}={}){
  if(env.MLW_EXTERNAL_SYNTHETIC!=='enabled'||env.MLW_EXTERNAL_VERSIONS!=='enabled'||!env.BACKUP_BUCKET)return {status:'disabled'};
  ensure(integer(scheduledTime),'Invalid synthetic version schedule');
  const request=Math.floor(scheduledTime/AUTO_SLOT),id=VERSION_CANARY_ID;
@@ -223,7 +230,7 @@ export async function scheduledVersionBackup(env,scheduledTime){
  const existing=await source.inspect(id);
  // A remaining external revision is evidence of an existing history; never
  // regenerate D1 or implicitly fall back when that history is missing.
- if(!existing&&catalog.listed)return {status:'recovery-required'};
+ if(!existing&&(catalog.listed||knownIndependent))return {status:'recovery-required'};
  if(!existing)ensure(await source.create(id,externalFixture()),'Synthetic version creation conflict');
  let current=await source.exportExternal(id);
  ensure(current.revision<AUTO_REVISIONS,'Unexpected automatic version revision');

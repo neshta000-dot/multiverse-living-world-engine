@@ -1,5 +1,5 @@
 import {monitoredExternalBackup} from './backup-health.js';
-import {scheduledVersionBackup} from './external-backup.js';
+import {scheduledVersionAndMirror} from './independent-backup.js';
 import { onGameUpdate, notifyReleases, VERSION } from './game.js';
 const HOST = 'multiverse-living-world.sulimps5.workers.dev';
 const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
@@ -25,7 +25,7 @@ async function telegram(env,method,params) {
  return data.result;
 }
 export default {
- async scheduled(controller,env){const results=await Promise.allSettled([notifyReleases(env,telegram),monitoredExternalBackup(env,controller.scheduledTime),scheduledVersionBackup(env,controller.scheduledTime).then(r=>{if(r.status==='recovery-required')throw Error('Synthetic version recovery required')})]);if(results.some(x=>x.status==='rejected'))throw Error('Scheduled task failed; will retry on next trigger');},
+ async scheduled(controller,env){const results=await Promise.allSettled([notifyReleases(env,telegram),monitoredExternalBackup(env,controller.scheduledTime),scheduledVersionAndMirror(env,controller.scheduledTime)]);if(results.some(x=>x.status==='rejected'))throw Error('Scheduled task failed; will retry on next trigger');},
  async fetch(request,env){
   const url=new URL(request.url);
   if(url.hostname!==HOST)return plain('Not found',404);

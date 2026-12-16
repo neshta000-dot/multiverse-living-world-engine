@@ -3,7 +3,7 @@ import {externalBackup,externalFixture,scheduledExternalBackup} from './external
 import {serverSave} from './server-save.js';
 const SLOT=15*60*1000,WINDOW=7*24*60*60*1000;
 const HEALTH='mlw_external_health_v1',MARKER='mlw_recovery_marker_v1',MARK='mlw-synthetic-recovery-v1';
-const diagnosticTables=['mlw_save_diagnostics_v1','mlw_save_diagnostic_parts_v1','mlw_save_diagnostic_archive_v1','mlw_save_diagnostic_disaster_v1','mlw_save_diagnostic_disaster_parts_v1','mlw_save_diagnostic_disaster_archive_v1'];
+const diagnosticTables=['mlw_save_diagnostics_v1','mlw_save_diagnostic_parts_v1','mlw_save_diagnostic_archive_v1','mlw_save_diagnostic_disaster_v1','mlw_save_diagnostic_disaster_parts_v1','mlw_save_diagnostic_disaster_archive_v1','mlw_independent_mirror_v1','mlw_independent_mirror_parts_v1'];
 const ensure=(v,m)=>{if(!v)throw Error(m)};
 const initHealth=db=>db.prepare('CREATE TABLE IF NOT EXISTS '+HEALTH+' (slot INTEGER PRIMARY KEY, finished INTEGER NOT NULL, status TEXT NOT NULL, revision INTEGER, attempts INTEGER NOT NULL, failures INTEGER NOT NULL, ok INTEGER NOT NULL)').run();
 const schema=async db=>(await db.prepare("SELECT name,type FROM sqlite_master WHERE substr(name,1,7)<>'sqlite_' AND name<>'_cf_KV' ORDER BY name").all()).results;
@@ -42,15 +42,16 @@ export async function backupHealth(env,now=Date.now()){
 // Refuse any database containing non-diagnostic application objects,
 // including the primary health table. Mark only an initially empty target;
 // never trust a binding name alone, and never DROP a database or table.
-async function isolatedTarget(env){
- ensure(env.RECOVERY_DB&&env.DB&&env.RECOVERY_DB!==env.DB,'Separate recovery binding required');
+export async function isolatedTarget(env,{readOnly=false}={}){
+ ensure(env.RECOVERY_DB&&env.RECOVERY_DB!==env.DB&&(readOnly||env.DB),'Separate recovery binding required');
  // The sentinel exists on the source before reading target schema, so
  // even two handles pointing to one physical DB fail the allowlist.
- await initHealth(env.DB);
+ if(!readOnly)await initHealth(env.DB);
  const target=env.RECOVERY_DB,tables=await schema(target);
  ensure(tables.every(r=>r.type==='table'&&[MARKER,...diagnosticTables].includes(r.name)),'Recovery DB is not isolated');
  if(!tables.some(r=>r.name===MARKER)){
   ensure(tables.length===0,'Recovery DB must initially be empty');
+  if(readOnly)return null;
   await target.prepare('CREATE TABLE IF NOT EXISTS '+MARKER+' (id INTEGER PRIMARY KEY CHECK(id=1), purpose TEXT NOT NULL)').run();
   await target.prepare('INSERT OR IGNORE INTO '+MARKER+' (id,purpose) VALUES (1,?)').bind(MARK).run();
  }
