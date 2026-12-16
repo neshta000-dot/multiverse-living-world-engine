@@ -17,6 +17,11 @@
       "binding": "DB",
       "database_name": "multiverse-memory",
       "database_id": "8d495cc1-24c7-4551-9d1d-71f0e65cd1e2"
+    },
+    {
+      "binding": "RECOVERY_DB",
+      "database_name": "mlw-synthetic-recovery",
+      "database_id": "89101227-bed5-4da5-ac9c-bb3b03c95d72"
     }
   ]
 }
