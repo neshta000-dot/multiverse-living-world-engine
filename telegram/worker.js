@@ -42,6 +42,11 @@ export default {
  async fetch(request,env){
   const url=new URL(request.url);
   if(url.hostname!==HOST)return plain('Not found',404);
+  // Independent HTTP liveness probe; no bindings, tokens, game data or writes.
+  if(url.pathname==='/healthz'){
+   if(request.method!=='GET'&&request.method!=='HEAD')return new Response(null,{status:405,headers:{...headers,Allow:'GET, HEAD'}});
+   return plain(request.method==='HEAD'?null:'mlw-liveness-v1');
+  }
   if(url.pathname==='/')return plain('MULTIVERSE LIVING WORLD '+VERSION+' | Анкета и серверная память. История не запущена.');
   if(url.pathname==='/setup'&&!env.SETUP_SECRET)return plain('Настройка закрыта.',404);
   if(url.pathname==='/setup'&&request.method==='GET'){

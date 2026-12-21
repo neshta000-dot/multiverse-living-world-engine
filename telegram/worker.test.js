@@ -3279,3 +3279,59 @@ test('Health panel displays clean recent day separately from historical gap with
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_external_health_v1 ORDER BY slot').all(),before);
  }finally{DB.sql.close()}
 });
+
+test('Public HTTP liveness is method and host restricted and never reads bindings',async()=>{
+ const env=new Proxy({},{get(){throw Error('Unexpected environment access')}});
+ const root='https://multiverse-living-world.sulimps5.workers.dev';
+ const get=await worker.fetch(new Request(root+'/healthz'),env);
+ assert.equal(get.status,200);assert.equal(await get.text(),'mlw-liveness-v1');
+ assert.equal(get.headers.get('cache-control'),'no-store');
+ const head=await worker.fetch(new Request(root+'/healthz',{method:'HEAD'}),env);
+ assert.equal(head.status,200);assert.equal(await head.text(),'');
+ for(const method of ['POST','PUT','DELETE','OPTIONS']){
+  const res=await worker.fetch(new Request(root+'/healthz',{method}),env);
+  assert.equal(res.status,405);assert.equal(res.headers.get('allow'),'GET, HEAD');
+ }
+ assert.equal((await worker.fetch(new Request('https://other.invalid/healthz'),env)).status,404);
+});
+
+test('Release readiness checks synthetic data, matching revisions and actual health; never authorizes public story',async()=>{
+ const {releaseReadiness,matchingCanaryCatalogs,readinessText}=await import('./release-readiness.js');
+ const {automaticVersionCatalog}=await import('./external-backup.js');
+ const {independentMirrorCatalog}=await import('./independent-backup.js');
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),step=900000;
+ const base=Math.floor(Date.now()/step)*step-96*step;
+ const env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled',MLW_INDEPENDENT_MIRROR:'enabled',MLW_ADMIN_CHAT_ID:'42'};
+ const log=[];let seq=42000;
+ const run=u=>onGameUpdate(env,{update_id:++seq,...u},async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({callback_query:{id:'r'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  const empty=await releaseReadiness({},async()=>false,base);
+  assert.equal(empty.publicReleaseReady,false);assert.equal(empty.dayVerified,false);assert.equal(empty.catalogsMatch,false);
+  for(let i=0;i<3;i++)await worker.scheduled({scheduledTime:base+i*step},env);
+  const update=DB.sql.prepare('UPDATE mlw_external_health_v1 SET finished=? WHERE slot=?');
+  for(let i=0;i<3;i++)update.run(base+i*step+100,base+i*step);
+  const insert=DB.sql.prepare('INSERT INTO mlw_external_health_v1 VALUES (?,?,?,?,?,?,?)');
+  for(let i=3;i<96;i++)insert.run(base+i*step,base+i*step+100,'unchanged',1,1,0,1);
+  const now=base+96*step;
+  const good=await releaseReadiness(env,async()=>true,now);
+  assert.deepEqual(good,{packageVerified:true,dayVerified:true,historicalMissing:0,r2Verified:true,recoveryIsolated:true,mirrorVerified:true,catalogsMatch:true,publicReleaseReady:false});
+  assert.match(readinessText(good),/Публичный игровой релиз не готов/);
+  const r2=await automaticVersionCatalog(env),mirror=await independentMirrorCatalog(env);
+  mirror.entries[2].checksum='a'.repeat(64);
+  assert.equal(matchingCanaryCatalogs(r2,mirror),false);
+  const alias=await releaseReadiness({...env,RECOVERY_DB:DB},async()=>true,now);
+  assert.equal(alias.recoveryIsolated,false);assert.equal(alias.catalogsMatch,false);
+  // The admin panel cannot mutate synthetic profile rows or backup records.
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));
+  const snapshot=()=>[DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),DB.sql.prepare('SELECT * FROM mlw_external_health_v1').all(),RECOVERY_DB.sql.prepare('SELECT * FROM mlw_independent_mirror_v1').all(),[...bucket.objects.keys()]];
+  const before=snapshot();await click(button('diagnostics_release_readiness'));
+  assert.match(log.at(-1).text,/ГОТОВНОСТЬ К РЕЛИЗУ/);assert.match(log.at(-1).text,/Публичный игровой релиз не готов/);assert.match(log.at(-1).text,/Личная история не запущена/);
+  assert.deepEqual(snapshot(),before);
+  RECOVERY_DB.sql.prepare('UPDATE mlw_independent_mirror_parts_v1 SET body=? WHERE revision=2 AND part=0').run('corrupt');
+  const broken=await releaseReadiness(env,async()=>true,now);
+  assert.equal(broken.r2Verified,true);assert.equal(broken.mirrorVerified,false);assert.equal(broken.catalogsMatch,false);
+ }finally{DB.sql.close();RECOVERY_DB.sql.close()}
+});

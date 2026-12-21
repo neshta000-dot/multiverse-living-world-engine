@@ -1,0 +1,30 @@
+name: Telegram Worker HTTP liveness
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: telegram-worker-liveness
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify public liveness marker
+        shell: bash
+        run: |
+          set -euo pipefail
+          marker=$(curl --silent --show-error --fail --max-time 12 --retry 1 --retry-max-time 30 \
+            --proto '=https' --write-out '\n%{http_code}' \
+            'https://multiverse-living-world.sulimps5.workers.dev/healthz')
+          if [[ "$marker" != $'mlw-liveness-v1\n200' ]]; then
+            echo 'Unexpected liveness response or HTTP status.'
+            exit 1
+          fi
+          echo 'Worker HTTP liveness verified; no gameplay or backup data accessed.'
