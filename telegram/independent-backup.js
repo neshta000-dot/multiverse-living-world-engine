@@ -140,3 +140,17 @@ export async function independentRecoveryDiagnostics(env){
  }finally{if(created)ensure(await store.remove(id),'Diagnostic cleanup failed')}
  return {...checks,cleanup:await store.inspect(id)===null};
 }
+
+// Read only the fixed, independently verified synthetic canary revisions.
+export async function exportIndependentRevisions(env){
+ ensure(enabled(env),'Mirror disabled');
+ const db=await isolatedTarget(env,{readOnly:true});ensure(db,'Mirror not initialized');
+ const entries=[];
+ for(let revision=0;revision<COUNT;revision++){
+  const saved=await read(db,revision);ensure(saved,'Mirror revision missing');
+  const body=await encodeExternalSnapshot(VERSION_CANARY_ID,saved.snapshot);
+  ensure((await decodeExternalSnapshot(VERSION_CANARY_ID,body)).checksum===saved.checksum,'Mirror export mismatch');
+  entries.push({revision,checksum:saved.checksum,body});
+ }
+ return entries;
+}

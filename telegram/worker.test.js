@@ -3068,3 +3068,84 @@ test('Independent mirror Telegram panels show only verified synthetic results an
   assert.deepEqual([...bucket.objects.entries()],before);
  }finally{DB.sql.close();RECOVERY_DB.sql.close()}
 });
+
+test('Portable synthetic export and offline recovery survive complete loss of cloud bindings',async()=>{
+ const {scheduledVersionAndMirror}=await import('./independent-backup.js');
+ const {buildPortableBackup,verifyPortableBackup,portableHash,restorePortableRevision}=await import('./portable-backup.js');
+ const {VERSION_CANARY_ID}=await import('./external-backup.js');
+ const {serverSave}=await import('./server-save.js');
+ const {sqliteAdapter}=await import('./offline-recovery.mjs');
+ const {spawnSync}=await import('node:child_process');
+ const {join}=await import('node:path');
+ const dir=fs.mkdtempSync(join(process.cwd(),'.mlw-portable-'));
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled',MLW_INDEPENDENT_MIRROR:'enabled'};
+ let closed=false;
+ try{
+  await assert.rejects(()=>buildPortableBackup(env));
+  for(let i=0;i<3;i++)await scheduledVersionAndMirror(env,1800000000000+i*900000);
+  const archive=await buildPortableBackup({...env,DB:undefined,BACKUP_BUCKET:undefined});
+  const verified=await verifyPortableBackup(archive.body,archive.fileChecksum);
+  assert.equal(verified.entries.length,3);
+  await assert.rejects(()=>verifyPortableBackup(archive.body+' ',archive.fileChecksum));
+  const damaged=JSON.parse(archive.body);damaged.entries[2].body+='x';
+  const body=JSON.stringify(damaged);await assert.rejects(async()=>verifyPortableBackup(body,await portableHash(body)));
+  const missing=JSON.parse(archive.body);missing.entries.pop();
+  const partial=JSON.stringify(missing);await assert.rejects(async()=>verifyPortableBackup(partial,await portableHash(partial)));
+  const reordered=JSON.parse(archive.body);reordered.entries.reverse();
+  const rearranged=JSON.stringify(reordered);await assert.rejects(async()=>verifyPortableBackup(rearranged,await portableHash(rearranged)));
+  // Close all cloud stand-ins before the offline process is invoked.
+  DB.sql.close();RECOVERY_DB.sql.close();closed=true;bucket.objects.clear();
+  const file=join(dir,'archive.json');fs.writeFileSync(file,archive.body);
+  const cli=(...args)=>spawnSync(process.execPath,['offline-recovery.mjs',...args],{encoding:'utf8',env:{PATH:process.env.PATH}});
+  const check=cli('verify',file,archive.fileChecksum);assert.equal(check.status,0,check.stderr);assert.equal(JSON.parse(check.stdout).entries.length,3);
+  for(const revision of [0,1,2]){
+   const out=join(dir,'restored-'+revision+'.sqlite'),selected=verified.entries[revision];
+   const args=['restore',file,archive.fileChecksum,String(revision),selected.checksum,out];
+   assert.notEqual(cli(...args).status,0);assert.equal(fs.existsSync(out),false);
+   assert.notEqual(cli('restore',file,archive.fileChecksum,String(revision),'0'.repeat(64),out,'--confirm').status,0);assert.equal(fs.existsSync(out),false);
+   const result=cli(...args,'--confirm');assert.equal(result.status,0,result.stderr);assert.equal(JSON.parse(result.stdout).exact,true);
+   const bytes=fs.readFileSync(out);assert.notEqual(cli(...args,'--confirm').status,0);assert.deepEqual(fs.readFileSync(out),bytes);
+   const sql=new DatabaseSync(out);
+   try{
+    const store=serverSave(sqliteAdapter(sql),{archiveThreshold:1});
+    assert.deepEqual(await store.exportExternal(VERSION_CANARY_ID),selected.snapshot);
+    await assert.rejects(()=>restorePortableRevision(sqliteAdapter(sql),archive.body,{fileChecksum:archive.fileChecksum,revision,revisionChecksum:selected.checksum,confirmed:true}));
+    if(revision===2){
+     assert.equal((await store.commit(VERSION_CANARY_ID,1,selected.snapshot.request,{kind:'observe'})).status,'duplicate');
+     assert.equal((await store.commit(VERSION_CANARY_ID,2,selected.snapshot.request+1,{kind:'wait',minutes:1})).status,'committed');
+    }
+   }finally{sql.close()}
+  }
+ }finally{if(!closed){DB.sql.close();RECOVERY_DB.sql.close()}fs.rmSync(dir,{recursive:true,force:true})}
+});
+
+test('Portable Telegram delivery is owner-only, explicit, synthetic and leaves profiles unchanged',async()=>{
+ const {scheduledVersionAndMirror}=await import('./independent-backup.js');
+ const {verifyPortableBackup}=await import('./portable-backup.js');
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled',MLW_INDEPENDENT_MIRROR:'enabled'},log=[];
+ let seq=19000,failDelivery=false;
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendDocument'&&failDelivery)throw Error('delivery failed');log.push({m,b})});
+ const msg=(id,text)=>run({update_id:++seq,message:{from:{id},chat:{id,type:'private'},text}});
+ const click=(id,data)=>run({update_id:++seq,callback_query:{id:'portable'+seq,from:{id},message:{chat:{id,type:'private'}},data}});
+ const last=()=>log.filter(x=>x.m==='sendMessage').at(-1).b;
+ const button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ const docs=()=>log.filter(x=>x.m==='sendDocument');
+ try{
+  for(const id of [42,43]){await msg(id,'/start');await click(id,'consent~0')}
+  await msg(42,'/admin');await click(42,button('diagnostics'));await click(42,button('diagnostics_portable'));assert.match(last().text,/Экспорт выключен/);
+  const profiles=DB.sql.prepare('SELECT * FROM mlw_players_v1').all();
+  for(let i=0;i<3;i++)await scheduledVersionAndMirror(env,1800000000000+i*900000);
+  env.MLW_PORTABLE_EXPORT_CHAT_ID='42';delete env.BACKUP_BUCKET;
+  await msg(42,'/admin');await click(42,button('diagnostics'));await click(42,button('diagnostics_portable'));
+  const exportButton=button('diagnostics_portable_export');assert.equal(docs().length,0);
+  await click(43,exportButton);assert.equal(docs().length,0);
+  await msg(43,'/admin');await click(43,button('diagnostics'));await click(43,button('diagnostics_portable'));assert.match(last().text,/только назначенному владельцу/);
+  failDelivery=true;await click(42,exportButton);assert.match(last().text,/Экспорт не подтверждён/);assert.equal(docs().length,0);
+  failDelivery=false;await click(42,exportButton);assert.equal(docs().length,1);
+  const form=docs()[0].b;assert.equal(form.get('chat_id'),'42');
+  const sha=form.get('caption').match(/SHA-256 файла: ([a-f0-9]{64})/)[1];
+  assert.equal((await verifyPortableBackup(await form.get('document').text(),sha)).entries.length,3);
+  assert.match(last().text,/требует скачивания/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
+ }finally{DB.sql.close();RECOVERY_DB.sql.close()}
+});
