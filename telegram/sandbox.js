@@ -95,11 +95,12 @@ export async function interactiveSandbox({db,id,session,action,raw,request,displ
   if(kind==='erase_offer')return text('Удалить учебный мир, его память и резервный снимок? Личная анкета останется.',[['Подтвердить удаление теста','sandbox_erase:'+rev],...nav]);
   if(!Number.isSafeInteger(request)||request<=meta.request)return text('Запрос устарел. Открой /sandbox.');
   if(kind==='restore'&&meta.backup){
-   await store.setTextMode(sid,false,request);
-   const r=await store.recover(sid,{revision:Number(rev),request,confirmed:true});
-   return text(r.status==='restored'?'✅ Предыдущий проверенный снимок восстановлен. Открой /sandbox.':'Запрос не выполнен. Открой /sandbox.');
+   try{
+    const r=await store.recover(sid,{revision:Number(rev),request,confirmed:true});
+    return text(r.status==='restored'?'✅ Предыдущий проверенный снимок восстановлен. Открой /sandbox.':'Запрос не выполнен. Открой /sandbox.');
+   }catch{return text('Не удалось завершить восстановление. Открой /sandbox, чтобы проверить текущее состояние.',nav)}
   }
-  if(kind==='erase'){await store.setTextMode(sid,false,request);return text(await store.erase(sid,Number(rev),request)?'Тестовый мир и его копия удалены. Личная анкета не изменена.':'Запрос не выполнен.',nav)}
+  if(kind==='erase'){return text(await store.erase(sid,Number(rev),request)?'Тестовый мир и его копия удалены. Личная анкета не изменена.':'Запрос не выполнен.',nav)}
  }
  if(!meta.readable)return text('Снимок повреждён. Ходы заблокированы. '+(meta.disaster?'Доступно аварийное восстановление.':meta.backup?'Доступно восстановление проверенной копии.':'Проверенная копия недоступна.'),buttons);
  const saved=meta.snapshot,v=simulateTurn(saved.state,{kind:'menu'}).view;

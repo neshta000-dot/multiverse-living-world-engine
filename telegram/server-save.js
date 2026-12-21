@@ -117,7 +117,7 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD,sel
  // The compare-and-swap head is written first inside the transaction.
  // Part rows are inserted only for the winning pointer. A failed insert
  // rolls back the head and all part writes. Reclaim only unreferenced parts.
- const persist=async(id,stmt,p,old=null,forceCleanup=false,repair=false)=>{
+ const persist=async(id,stmt,p,old=null,forceCleanup=false,repair=false,closeRequest=null)=>{
   const writes=p.parts.map((data,i)=>db.prepare('INSERT INTO '+PARTS+' (test_id,snapshot_id,manifest,part,data) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM '+TABLE+' WHERE test_id=? AND current=? AND checksum=?)').bind(id,p.snapshot,p.payload,i,data,id,p.payload,p.checksum));
   const archiveWrites=p.archiveWrites.map(page=>db.prepare('INSERT INTO '+ARCHIVE+' (test_id,hash,prev,start,data) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM '+TABLE+' WHERE test_id=? AND current=? AND checksum=?) ON CONFLICT(test_id,hash) DO UPDATE SET prev=excluded.prev,start=excluded.start,data=excluded.data WHERE prev<>excluded.prev OR start<>excluded.start OR data<>excluded.data').bind(id,page.hash,page.prev,page.start,page.data,id,p.payload,p.checksum));
   const winner='EXISTS (SELECT 1 FROM '+TABLE+' WHERE test_id=? AND current=? AND checksum=?)',winning=[id,p.payload,p.checksum];
@@ -132,7 +132,7 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD,sel
   const cleanBackup=db.prepare('DELETE FROM '+BACKUP_PARTS+' WHERE test_id=? AND NOT EXISTS (SELECT 1 FROM '+BACKUP+' b WHERE b.test_id='+BACKUP_PARTS+'.test_id AND b.current='+BACKUP_PARTS+'.manifest)').bind(id);
   const roots=repair?[repair.ref?.root,repair.ref?.index?.root].filter(Boolean):[];
   const repairArchive=roots.map(root=>db.prepare('WITH RECURSIVE chain(h) AS (SELECT ? UNION ALL SELECT a.prev FROM '+BACKUP_ARCHIVE+" a JOIN chain c ON a.hash=c.h WHERE a.test_id=? AND a.prev<>'') INSERT INTO "+ARCHIVE+' (test_id,hash,prev,start,data) SELECT a.test_id,a.hash,a.prev,a.start,a.data FROM '+BACKUP_ARCHIVE+' a JOIN chain c ON a.hash=c.h WHERE a.test_id=? AND '+winner+' ON CONFLICT(test_id,hash) DO UPDATE SET prev=excluded.prev,start=excluded.start,data=excluded.data').bind(root,id,id,...winning));
-  const closeMode=repair&&owner?[db.prepare('UPDATE '+MODE_TABLE+' SET enabled=0,request=? WHERE test_id=? AND request<=? AND '+winner).bind(repair.request,id,repair.request,...winning)]:[];
+  const closeMode=closeRequest!==null&&owner?[db.prepare('UPDATE '+MODE_TABLE+' SET enabled=0,request=? WHERE test_id=? AND request<=? AND '+winner).bind(closeRequest,id,closeRequest,...winning)]:[];
   return (await db.batch([stmt,...writes,...archiveWrites,...repairArchive,...closeMode,mirrorArchive,mirrorParts,mirrorHead,garbage(id),cleanBackup]))[0];
  };
  const row=async id=>{ensure(idOk(id));return db.prepare('SELECT * FROM '+TABLE+' WHERE test_id=?').bind(id).first()};
@@ -289,7 +289,7 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD,sel
    const p=await pack(id,r.revision+1,request,previous.state,'Восстановлен предыдущий проверенный снимок.',previous.narration??null,true,previous,archiveThreshold);
    const modeFence=owner?' AND NOT EXISTS (SELECT 1 FROM '+MODE_TABLE+' WHERE test_id=? AND request>?)':'';
    const stmt=db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,current=?,checksum=?,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=? AND previous_checksum=?'+guard+modeFence).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,r.previous_checksum,...auth,...(owner?[id,request]:[]));
-   const changed=await persist(id,stmt,p,r,true);
+   const changed=await persist(id,stmt,p,r,true,false,request);
    return changed.meta.changes===1?{status:'restored',revision:r.revision+1}:{status:'conflict'};
   },
   async recoverDisaster(id,{revision,request,confirmed}){
@@ -302,7 +302,7 @@ export function serverSave(db,{owner=null,archiveThreshold=ARCHIVE_THRESHOLD,sel
    const sourceFence='EXISTS (SELECT 1 FROM '+BACKUP+' WHERE test_id=? AND revision=? AND checksum=?)';
    const stmt=r?db.prepare('UPDATE '+TABLE+' SET revision=revision+1,last_request=?,current=?,checksum=?,previous=NULL,previous_checksum=NULL,touched=? WHERE test_id=? AND revision=? AND checksum=? AND last_request=? AND '+sourceFence+guard+modeFence).bind(request,p.payload,p.checksum,Date.now(),id,r.revision,r.checksum,r.last_request,id,b.revision,b.checksum,...auth,...(owner?[id,request]:[])):
     db.prepare('INSERT OR IGNORE INTO '+TABLE+' (test_id,revision,last_request,current,checksum,previous,previous_checksum,touched) SELECT ?,?,?,?,?,NULL,NULL,? WHERE '+sourceFence+guard+modeFence).bind(id,b.revision+1,request,p.payload,p.checksum,Date.now(),id,b.revision,b.checksum,...auth,...(owner?[id,request]:[]));
-   const changed=await persist(id,stmt,p,r,true,{ref:verified.archiveRef,request});
+   const changed=await persist(id,stmt,p,r,true,{ref:verified.archiveRef},request);
    return changed.meta.changes===1?{status:'restored',revision:b.revision+1}:{status:'conflict'};
   },
   async erase(id,revision,request){

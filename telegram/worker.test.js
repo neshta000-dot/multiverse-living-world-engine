@@ -1065,6 +1065,48 @@ test('Interactive Telegram sandbox: explicit start, factual scenes, durable turn
  }finally{DB.sql.close()}
 });
 
+test('Telegram rollback closes text mode only after the synthetic snapshot is restored',async()=>{
+ const DB=d1(),log=[];let seq=900;
+ const env={DB};
+ const tg=async(_e,method,body)=>log.push({method,body});
+ const send=(id,text)=>onGameUpdate(env,{update_id:++seq,message:{from:{id},chat:{id,type:'private'},text}},tg);
+ const last=id=>log.filter(x=>x.method==='sendMessage'&&String(x.body.chat_id)===String(id)).at(-1).body;
+ const click=(id,prefix)=>{
+  const data=last(id).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(prefix)).callback_data;
+  return onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id},message:{chat:{id,type:'private'}},data}},tg);
+ };
+ try{
+  await DB.prepare('CREATE TABLE mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)').run();
+  const account=player({memory:newMemory(),profile:Array(8).fill(null),consentAt:'synthetic',screen:'menu'});
+  for(const id of [901,902])DB.sql.prepare('INSERT INTO mlw_players_v1 VALUES (?,1,?)').run(String(id),JSON.stringify({...account,session:'rollback-fixture-'+id}));
+  const profiles=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 ORDER BY telegram_id').all();
+  const before=profiles();
+  for(const id of [901,902]){
+   await send(id,'/sandbox');await click(id,'sandbox_start:');
+   await send(id,'/test жду '+(id===901?'5':'7')+' минут');
+  }
+  await send(901,'/sandbox');await click(901,'sandbox_text_enter:');
+  await send(901,'/sandbox');await click(901,'sandbox_restore_offer:');
+  const snapshots=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_v1 ORDER BY test_id').all(),rows=snapshots();
+  const mode=()=>DB.sql.prepare('SELECT * FROM mlw_sandbox_text_v1').get();
+  const active=mode();assert.equal(active.enabled,1);
+  const second=rows.find(r=>r.test_id!==active.test_id);
+  DB.sql.exec("CREATE TRIGGER artificial_restore_outage BEFORE UPDATE ON mlw_sandbox_v1 BEGIN SELECT RAISE(ABORT, 'synthetic outage'); END");
+  await click(901,'sandbox_restore:');
+  assert.match(last(901).text,/Не удалось завершить восстановление/);
+  assert.deepEqual(mode(),active);assert.deepEqual(snapshots(),rows);
+  DB.sql.exec('DROP TRIGGER artificial_restore_outage');
+  await send(901,'/sandbox');await click(901,'sandbox_restore_offer:');await click(901,'sandbox_restore:');
+  assert.match(last(901).text,/снимок восстановлен/);assert.equal(mode().enabled,0);
+  assert.equal(snapshots().find(r=>r.test_id===active.test_id).revision,2);
+  assert.deepEqual(snapshots().find(r=>r.test_id===second.test_id),second);
+  await send(901,'/sandbox');await click(901,'sandbox_erase_offer:');await click(901,'sandbox_erase:');
+  assert.match(last(901).text,/копия удалены/);
+  assert.deepEqual(snapshots().find(r=>r.test_id===second.test_id),second);
+  assert.deepEqual(profiles(),before);
+ }finally{DB.sql.close()}
+});
+
 test('Opt-in synthetic AI scene, approved dialogue, rejected output and idempotent persistence',async()=>{
  const DB=d1(),log=[],calls=[];let seq=200,mode='valid';
  const env={DB,AI:{run:async(_model,opts)=>{

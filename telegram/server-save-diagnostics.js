@@ -10,6 +10,7 @@ export async function serverSaveDiagnostics(db){
  await store.init();await store.cleanup();
  try{
   const created=await store.create(id,s),separate=await store.create(other,s);
+  const otherTurn=await store.commit(other,0,10,{kind:'wait',minutes:7}),otherBefore=await store.read(other);
   const first=await store.commit(id,0,10,{kind:'wait',minutes:1});
   const accepted=await serverSave(db).read(id); // new repository instance, actual SQL read
   const duplicate=await store.commit(id,0,10,{kind:'wait',minutes:50});
@@ -46,9 +47,13 @@ export async function serverSaveDiagnostics(db){
    replay:retry.status==='stale'&&continued.status==='committed'&&last.state.simulation.minute===6&&last.revision===4,
    backup:corruptBackup&&same(unchanged,last),
    memory:records(last.state.memory).some(x=>x.id==='event-story-workshop-open')&&last.state.memory.significant_turns===last.state.simulation.turn,
-   isolation:isolated.revision===0&&same(isolated.state,s)&&JSON.stringify(s)===initial
+   isolation:otherTurn.status==='committed'&&otherBefore.state.simulation.minute===7&&same(isolated,otherBefore)&&JSON.stringify(s)===initial
   }};
- }finally{const a=await store.remove(id);const b=await store.remove(other);cleanup=a&&b}
+ }finally{
+  const a=await store.remove(id),survivor=await store.inspect(other);
+  const b=await store.remove(other);
+  cleanup=a&&b&&survivor?.readable===true;
+ }
  return {...result,checks:{...result.checks,cleanup}};
 }
 
