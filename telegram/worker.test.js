@@ -3190,3 +3190,92 @@ test('Technical admin is fail-closed, checked on every callback before storage a
   await message(43,'/sandbox');assert.match(last().text,/Искусственный персонаж/);
  }finally{DB.sql.close()}
 });
+
+test('Rolling 24-hour release gate does not hide historical gaps or count incomplete intervals',async()=>{
+ const {backupHealth,monitoredExternalBackup}=await import('./backup-health.js');
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};
+ const base=1800000000000,slot=900000;
+ try{
+  await monitoredExternalBackup(env,base,()=>base+100);
+  // Three old gaps, followed by a fully successful 24-hour interval.
+  const insert=DB.sql.prepare('INSERT INTO mlw_external_health_v1 VALUES (?,?,?,?,?,?,?)');
+  for(let i=4;i<=100;i++)insert.run(base+i*slot,base+i*slot+100,'unchanged',1,1,0,1);
+  const h=await backupHealth(env,base+100*slot+200);
+  assert.equal(h.missing,3);assert.deepEqual(h.missingSlots,[base+slot,base+2*slot,base+3*slot]);
+  assert.equal(h.day.expected,96);assert.equal(h.day.successful,96);assert.equal(h.ready24,true);
+  DB.sql.prepare('DELETE FROM mlw_external_health_v1 WHERE slot=?').run(base+99*slot);
+  const missing=await backupHealth(env,base+100*slot+200);
+  assert.equal(missing.day.missing,1);assert.equal(missing.ready24,false);assert.equal(missing.lastCompletedMissing,true);
+  insert.run(base+99*slot,base+99*slot+100,'unchanged',1,2,1,1);
+  const retry=await backupHealth(env,base+100*slot+200);
+  assert.equal(retry.day.successful,96);assert.equal(retry.day.attemptFailures,1);assert.equal(retry.ready24,false);
+  DB.sql.prepare('UPDATE mlw_external_health_v1 SET failures=0 WHERE slot=?').run(base+99*slot);
+  DB.sql.prepare('UPDATE mlw_external_health_v1 SET failures=1 WHERE slot=?').run(base+100*slot);
+  assert.equal((await backupHealth(env,base+100*slot+200)).ready24,false);
+  DB.sql.prepare('DELETE FROM mlw_external_health_v1 WHERE slot<?').run(base+10*slot);
+  assert.equal((await backupHealth(env,base+100*slot+200)).day.expected,90);
+  assert.equal((await backupHealth(env,base+100*slot+200)).ready24,false);
+ }finally{DB.sql.close()}
+});
+
+test('Same-slot retry is bounded and preserves failed attempt evidence; never retries a recovery-required decision',async()=>{
+ const {retryScheduledBackup,monitoredExternalBackup,backupHealth}=await import('./backup-health.js');
+ const {CANARY_ID}=await import('./external-backup.js'),{serverSave}=await import('./server-save.js');
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};
+ const base=1800000000000;let waits=0,attempts=0;
+ try{
+  bucket.fail=true;
+  const result=await retryScheduledBackup(()=>{attempts++;return monitoredExternalBackup(env,base,()=>base+50+attempts)},{
+   wait:async()=>{waits++;bucket.fail=false}
+  });
+  assert.equal(result.status,'backed-up');assert.equal(waits,1);assert.equal(attempts,2);
+  const h=await backupHealth(env,base+900000);
+  assert.equal(h.successful,1);assert.equal(h.attemptFailures,1);
+  assert.equal((await serverSave(DB).read(CANARY_ID)).state.simulation.turn,1);
+  let exhausted=0;await assert.rejects(()=>retryScheduledBackup(async()=>{exhausted++;throw Error('offline')},{wait:async()=>{}}));assert.equal(exhausted,2);
+  let refused=0;await assert.rejects(()=>retryScheduledBackup(async()=>{refused++;throw Object.assign(Error('recovery required'),{recoveryRequired:true})},{wait:async()=>assert.fail('must not retry')}));
+  assert.equal(refused,1);
+ }finally{DB.sql.close()}
+});
+
+test('Opt-in synthetic backup alerts only reach configured owner and cannot duplicate within a six-hour UTC bucket',async()=>{
+ const {alertBackupIssue}=await import('./backup-health.js');
+ const DB=d1(),log=[],env={DB,TELEGRAM_BOT_TOKEN:'fake',MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_ADMIN_CHAT_ID:'42'};
+ const send=async(_e,m,b)=>log.push({m,b}),base=1800000000000;
+ try{
+  assert.equal(await alertBackupIssue(env,send,base,['gap']),false);
+  env.MLW_BACKUP_ALERTS='enabled';
+  for(const bad of [undefined,'0','42x','-42',42])assert.equal(await alertBackupIssue({...env,MLW_ADMIN_CHAT_ID:bad},send,base,['gap']),false);
+  assert.equal(await alertBackupIssue(env,send,base,[]),false);
+  assert.equal(await alertBackupIssue(env,send,base,['unknown']),false);
+  const results=await Promise.all([alertBackupIssue(env,send,base,['gap']),alertBackupIssue(env,send,base,['external'])]);
+  assert.equal(results.filter(Boolean).length,1);
+  assert.equal(log.length,1);assert.equal(log[0].b.chat_id,'42');assert.match(log[0].b.text,/синтетическое резервирование/);
+  assert.equal(await alertBackupIssue(env,send,base+6*3600000,['mirror']),true);
+  assert.equal(log.length,2);
+  assert.equal(DB.sql.prepare("SELECT count(*) n FROM sqlite_master WHERE name IN ('mlw_players_v1','mlw_sandbox_v1')").get().n,0);
+ }finally{DB.sql.close()}
+});
+
+test('Health panel displays clean recent day separately from historical gap with UTC evidence; read-only synthetic monitoring',async()=>{
+ const {monitoredExternalBackup}=await import('./backup-health.js');
+ const slot=900000,current=Math.floor(Date.now()/slot)*slot,base=current-100*slot;
+ const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_ADMIN_CHAT_ID:'42'},log=[];
+ let seq=19000;
+ const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
+ const click=data=>run({update_id:++seq,callback_query:{id:'roll'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
+ const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ try{
+  await monitoredExternalBackup(env,base,()=>base+100);
+  const insert=DB.sql.prepare('INSERT INTO mlw_external_health_v1 VALUES (?,?,?,?,?,?,?)');
+  for(let i=4;i<100;i++)insert.run(base+i*slot,base+i*slot+100,'unchanged',1,1,0,1);
+  const before=DB.sql.prepare('SELECT * FROM mlw_external_health_v1 ORDER BY slot').all();
+  await msg('/start');await click('consent~0');await msg('/admin');await click(button('diagnostics'));await click(button('diagnostics_backup_health'));
+  assert.match(log.at(-1).text,/96 завершённых интервалов без сбоев/);
+  assert.match(log.at(-1).text,/пропущенных: 3/);
+  assert.match(log.at(-1).text,/Причина не установлена/);
+  assert.match(log.at(-1).text,/Личная история не запущена/);
+  assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_external_health_v1 ORDER BY slot').all(),before);
+ }finally{DB.sql.close()}
+});

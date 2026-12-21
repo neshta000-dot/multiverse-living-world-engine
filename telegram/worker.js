@@ -1,4 +1,4 @@
-import {monitoredExternalBackup} from './backup-health.js';
+import {monitoredExternalBackup,backupHealth,retryScheduledBackup,alertBackupIssue} from './backup-health.js';
 import {scheduledVersionAndMirror} from './independent-backup.js';
 import { onGameUpdate, notifyReleases, VERSION } from './game.js';
 const HOST = 'multiverse-living-world.sulimps5.workers.dev';
@@ -25,7 +25,20 @@ async function telegram(env,method,params) {
  return data.result;
 }
 export default {
- async scheduled(controller,env){const results=await Promise.allSettled([notifyReleases(env,telegram),monitoredExternalBackup(env,controller.scheduledTime),scheduledVersionAndMirror(env,controller.scheduledTime)]);if(results.some(x=>x.status==='rejected'))throw Error('Scheduled task failed; will retry on next trigger');},
+ async scheduled(controller,env){
+  const t=controller.scheduledTime;
+  const results=await Promise.allSettled([notifyReleases(env,telegram),
+   retryScheduledBackup(()=>monitoredExternalBackup(env,t)),
+   retryScheduledBackup(()=>scheduledVersionAndMirror(env,t))]);
+  const issues=[];
+  if(results[1].status==='rejected')issues.push('external');
+  if(results[2].status==='rejected')issues.push('mirror');
+  if(env.MLW_BACKUP_ALERTS==='enabled'){
+   try{const health=await backupHealth(env);if(health.lastCompletedMissing)issues.push('gap');if(health.currentAttemptFailures)issues.push('retry')}catch{issues.push('health')}
+   try{await alertBackupIssue(env,telegram,t,issues)}catch{console.warn('Synthetic backup alert not confirmed');}
+  }
+  if(results.some(x=>x.status==='rejected'))throw Error('Scheduled task failed; will retry on next trigger');
+ },
  async fetch(request,env){
   const url=new URL(request.url);
   if(url.hostname!==HOST)return plain('Not found',404);

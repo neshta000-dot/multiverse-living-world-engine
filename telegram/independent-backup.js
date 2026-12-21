@@ -106,7 +106,7 @@ export async function scheduledVersionAndMirror(env,scheduledTime){
  // evidence of a prior save. Do not permit the version canary to regenerate.
  const knownIndependent=enabled(env)?await present(env):false;
  const result=await scheduledVersionBackup(env,scheduledTime,{knownIndependent});
- if(result.status==='recovery-required')throw Error('Synthetic version recovery required');
+ if(result.status==='recovery-required'){const failure=Error('Synthetic version recovery required');failure.recoveryRequired=true;throw failure;}
  if(enabled(env))await syncIndependentMirror(env,scheduledTime);
  return result;
 }

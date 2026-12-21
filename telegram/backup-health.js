@@ -1,7 +1,7 @@
 // Synthetic-only scheduled backup evidence and isolated cloud recovery drill.
 import {externalBackup,externalFixture,scheduledExternalBackup} from './external-backup.js';
 import {serverSave} from './server-save.js';
-const SLOT=15*60*1000,WINDOW=7*24*60*60*1000;
+const SLOT=15*60*1000,DAY=24*60*60*1000,WINDOW=7*DAY;
 const HEALTH='mlw_external_health_v1',MARKER='mlw_recovery_marker_v1',MARK='mlw-synthetic-recovery-v1';
 const diagnosticTables=['mlw_save_diagnostics_v1','mlw_save_diagnostic_parts_v1','mlw_save_diagnostic_archive_v1','mlw_save_diagnostic_disaster_v1','mlw_save_diagnostic_disaster_parts_v1','mlw_save_diagnostic_disaster_archive_v1','mlw_independent_mirror_v1','mlw_independent_mirror_parts_v1'];
 const ensure=(v,m)=>{if(!v)throw Error(m)};
@@ -22,21 +22,68 @@ export async function monitoredExternalBackup(env,scheduledTime,now=()=>Date.now
  const finished=now(),ok=good(result.status)?1:0;
  await env.DB.batch([
   env.DB.prepare('INSERT INTO '+HEALTH+' (slot,finished,status,revision,attempts,failures,ok) VALUES (?,?,?,?,1,?,?) ON CONFLICT(slot) DO UPDATE SET finished=MAX(finished,excluded.finished),status=CASE WHEN excluded.ok>=ok THEN excluded.status ELSE status END,revision=CASE WHEN excluded.ok>=ok THEN excluded.revision ELSE revision END,attempts=attempts+1,failures=failures+excluded.failures,ok=MAX(ok,excluded.ok)').bind(slot,finished,result.status,result.revision??null,1-ok,ok),
-  env.DB.prepare('DELETE FROM '+HEALTH+' WHERE slot<?').bind(Math.floor(finished/SLOT)*SLOT-WINDOW+SLOT)
+  env.DB.prepare('DELETE FROM '+HEALTH+' WHERE slot<?').bind(Math.floor(finished/SLOT)*SLOT-WINDOW)
  ]);
  if(error)throw error;
- if(!ok)throw Error('Synthetic backup not verified: '+result.status);
+ if(!ok){const failure=Error('Synthetic backup not verified: '+result.status);failure.recoveryRequired=result.status==='recovery-required';throw failure;}
  return result;
+}
+// Completed slots only. Report gaps, not guessed causes. A current slot
+// can still be running; it never counts toward the required 96 intervals.
+function summarize(rows,start,end){
+ const completed=rows.filter(r=>r.slot>=start&&r.slot<=end),bySlot=new Map(completed.map(r=>[r.slot,r]));
+ const missingSlots=[],failedSlots=[],retrySlots=[];
+ for(let slot=start;slot<=end;slot+=SLOT){
+  const row=bySlot.get(slot);
+  if(!row)missingSlots.push(slot);
+  else{if(row.ok!==1)failedSlots.push(slot);if(row.failures>0)retrySlots.push(slot);}
+ }
+ const expected=Math.max(0,(end-start)/SLOT+1),successful=completed.filter(r=>r.ok===1).length;
+ return {observed:completed.length,expected,missing:missingSlots.length,successful,failed:failedSlots.length,
+  attemptFailures:completed.reduce((n,r)=>n+r.failures,0),hours:expected*SLOT/3600000,missingSlots,failedSlots,retrySlots};
 }
 export async function backupHealth(env,now=Date.now()){
  if(env.MLW_EXTERNAL_SYNTHETIC!=='enabled'||!env.BACKUP_BUCKET)return {status:'disabled'};
  const exists=await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").bind(HEALTH).first();
  if(!exists)return {status:'waiting'};
- const end=Math.floor(now/SLOT)*SLOT-SLOT,lower=end-WINDOW+SLOT;
- const rows=(await env.DB.prepare('SELECT slot,finished,status,revision,attempts,failures,ok FROM '+HEALTH+' WHERE slot>=? AND slot<=? ORDER BY slot').bind(lower,Math.floor(now/SLOT)*SLOT).all()).results;
+ const current=Math.floor(now/SLOT)*SLOT,end=current-SLOT,lower=end-WINDOW+SLOT;
+ const rows=(await env.DB.prepare('SELECT slot,finished,status,revision,attempts,failures,ok FROM '+HEALTH+' WHERE slot>=? AND slot<=? ORDER BY slot').bind(lower,current).all()).results;
  if(!rows.length)return {status:'waiting'};
- const first=rows[0].slot,last=rows.at(-1),completed=rows.filter(r=>r.slot<=end),observed=completed.length,expected=Math.max(0,(end-first)/SLOT+1);
- return {status:'observed',first,last:last.slot,lastFinished:last.finished,lastStatus:last.status,revision:last.revision,observed,expected,missing:Math.max(0,expected-observed),successful:completed.filter(r=>r.ok===1).length,failed:completed.filter(r=>r.ok!==1).length,attemptFailures:rows.reduce((n,r)=>n+r.failures,0),hours:Math.max(0,(end-first+SLOT)/3600000),fresh:!!last.ok&&now-last.finished<=2*SLOT};
+ const first=rows[0].slot,last=rows.at(-1),all=summarize(rows,first,end);
+ const day=summarize(rows,Math.max(first,end-DAY+SLOT),end);
+ const fresh=!!last.ok&&last.finished<=now&&now-last.finished<=2*SLOT;
+ const ready24=day.expected===96&&day.missing===0&&day.failed===0&&day.attemptFailures===0&&fresh
+  &&!(last.slot===current&&last.failures>0);
+ return {status:'observed',first,last:last.slot,lastFinished:last.finished,lastStatus:last.status,revision:last.revision,
+  ...all,day,fresh,ready24,lastCompletedMissing:first<=end&&!rows.some(r=>r.slot===end),currentAttemptFailures:last.slot===current?last.failures:0};
+}
+
+// Never fabricate prior cron deliveries. Retry the same actual slot once;
+// a recovery decision is deliberately not a transient error.
+export async function retryScheduledBackup(operation,{wait=()=>new Promise(resolve=>setTimeout(resolve,1000))}={}){
+ try{return await operation()}catch(error){
+  if(error?.recoveryRequired)throw error;
+  await wait();
+  return operation();
+ }
+}
+
+// Optional owner-only operational notifications. Claim a six-hour window
+// before sending to bound duplicate alerts even if delivery is ambiguous.
+const ALERTS='mlw_backup_alert_v1',ALERT_WINDOW=6*60*60*1000;
+export async function alertBackupIssue(env,telegram,scheduledTime,issues){
+ if(env.MLW_BACKUP_ALERTS!=='enabled'||env.MLW_EXTERNAL_SYNTHETIC!=='enabled'||!env.TELEGRAM_BOT_TOKEN
+  ||typeof env.MLW_ADMIN_CHAT_ID!=='string'||!/^[1-9][0-9]{0,15}$/.test(env.MLW_ADMIN_CHAT_ID)||!issues.length)return false;
+ const labels={external:'Резервная копия R2 не подтверждена',mirror:'Версии R2 / независимая копия не подтверждены',gap:'Нет записи о предыдущем плановом интервале',retry:'Была ошибка попытки резервирования в текущем интервале',health:'Журнал резервирования недоступен'};
+ const messages=[...new Set(issues)].map(k=>labels[k]).filter(Boolean);
+ if(!messages.length)return false;
+ const slot=Math.floor(scheduledTime/ALERT_WINDOW)*ALERT_WINDOW;
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS '+ALERTS+' (slot INTEGER PRIMARY KEY)').run();
+ const claim=await env.DB.prepare('INSERT OR IGNORE INTO '+ALERTS+' (slot) VALUES (?)').bind(slot).run();
+ if(claim.meta.changes!==1)return false;
+ await env.DB.prepare('DELETE FROM '+ALERTS+' WHERE slot<?').bind(slot-WINDOW).run();
+ await telegram(env,'sendMessage',{chat_id:env.MLW_ADMIN_CHAT_ID,text:'⚠️ MULTIVERSE LIVING WORLD — синтетическое резервирование\n'+messages.join('\n')+'\nПроверить: /admin → Проверка игрового движка.\nЛичная история не затронута.'});
+ return true;
 }
 
 // Refuse any database containing non-diagnostic application objects,

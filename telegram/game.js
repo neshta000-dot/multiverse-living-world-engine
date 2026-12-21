@@ -441,9 +441,13 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
   const back=[['Проверка движка','diagnostics'],...BACK],title=header('АВТОМАТИЧЕСКИЕ РЕЗЕРВНЫЕ КОПИИ');
   try{
    const h=await backupHealth(env);if(h.status!=='observed')return display(title+(h.status==='disabled'?'R2 не включён.':'Пока нет подтверждённых записей планировщика. Дождись следующих 15-минутных запусков.')+' Только искусственный контрольный персонаж.',back);
-   const ready=h.hours>=24&&h.missing===0&&h.failed===0&&h.attemptFailures===0&&h.fresh;
-   return display(title+'Только искусственный контрольный персонаж. Окно до 7 суток.\n\n'+
-    'Наблюдение: '+h.hours.toFixed(2)+' ч.\nЗавершённые интервалы: '+h.observed+' из '+h.expected+'; успешных: '+h.successful+'; пропущенных: '+h.missing+'; без успеха: '+h.failed+'.\nОшибки/неподтверждённые попытки: '+h.attemptFailures+'.\nПоследний плановый запуск (UTC): '+new Date(h.last).toISOString()+'\nИтог последнего запуска: '+h.lastStatus+'.\n'+(ready?'✅ Не менее 24 ч без наблюдаемых сбоев.':'⏳ 24 ч без сбоев пока не подтверждены.')+'\n\nЛичная история не запущена.',back);
+   const format=w=>'Наблюдение: '+w.hours.toFixed(2)+' ч.\nЗавершённые интервалы: '+w.observed+' из '+w.expected+'; успешных: '+w.successful+'; пропущенных: '+w.missing+'; без успеха: '+w.failed+'.\nОшибки/неподтверждённые попытки: '+w.attemptFailures+'.';
+   const times=slots=>slots.slice(-5).map(t=>new Date(t).toISOString()).join(', ');
+   return display(title+'Только искусственный контрольный персонаж.\n\nПоследние 24 часа\n'+format(h.day)+'\n'+(h.ready24?'✅ 96 завершённых интервалов без сбоев.':'⏳ 24 ч без сбоев пока не подтверждены.')+'\n\nИстория наблюдения (до 7 суток)\n'+format(h)+
+    (h.missing?'\nПоследние пропуски (UTC): '+times(h.missingSlots)+'. Причина не установлена: нет записи в журнале.':'')+
+    (h.retrySlots.length?'\nПоследние интервалы с ошибками попыток (UTC): '+times(h.retrySlots)+'.':'')+
+    (h.currentAttemptFailures?'\nОшибки незавершённого текущего интервала: '+h.currentAttemptFailures+'.':'')+
+    '\nПоследний плановый запуск (UTC): '+new Date(h.last).toISOString()+'\nИтог: '+h.lastStatus+(h.fresh?'':' · нет свежего подтверждения')+'.\nУведомления владельца: '+(env.MLW_BACKUP_ALERTS==='enabled'?'включены при настроенном ID':'выключены')+'.\n\nЛичная история не запущена.',back);
   }catch{return display(title+'Журнал планировщика недоступен. Стабильность не подтверждена. Личная история не запущена.',back);}
  }
  if(a==='diagnostics_separate_recovery'){
