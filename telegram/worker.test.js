@@ -315,7 +315,7 @@ test('AI coordinator selects only allowed NPC choices; rejects extra fields and 
 });
 test('Telegram diagnostics do not create a real story, change profile, memory or saves',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;return {response:'{"choice":"observe"}'}}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;return {response:'{"choice":"observe"}'}}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -370,7 +370,7 @@ test('Narrative diagnostics: constrained dialogue, public events, decision bound
 });
 test('Telegram narrative sample writes only test delivery metadata, does not create player story',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;return {response:{candidate:'withdraw:1'}}}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;return {response:{candidate:'withdraw:1'}}}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -423,7 +423,7 @@ test('Dynamic model drafts fail closed on invalid references or reviewer rejecti
 });
 test('Telegram dynamic test is isolated from profile, memory and saves',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async(_m,opts)=>{calls++;const input=JSON.parse(opts.messages[1].content);assert.doesNotMatch(JSON.stringify(input),/PRIVATE PLAYER/);return calls===1?{response:'Мира выслушивает обращение посетителя.'}:{response:{approved:true}}}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async(_m,opts)=>{calls++;const input=JSON.parse(opts.messages[1].content);assert.doesNotMatch(JSON.stringify(input),/PRIVATE PLAYER/);return calls===1?{response:'Мира выслушивает обращение посетителя.'}:{response:{approved:true}}}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -469,7 +469,7 @@ test('Living world skips unmet NPC schedule dependencies without inventing meeti
 });
 test('Telegram living diagnostics never persists synthetic simulation or touches player data',async()=>{
  const DB=d1(),log=[];let seq=0;
- const env={DB,AI:{run:async()=>{throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -509,7 +509,7 @@ test('NPC psychology: goal competition, experience, clock splitting and private 
 });
 test('Telegram psychology diagnostic only uses synthetic NPCs and does not persist player state',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -549,7 +549,7 @@ test('NPC social evolution: directional friendship, independent romance, rejecti
 });
 test('Telegram social diagnostics expose checks but never save synthetic relationships or call AI',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -599,7 +599,7 @@ test('Abstract combat: explicit actions, independent NPC response, world limits,
 });
 test('Telegram combat diagnostic never uses live player state, AI or persistence',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -639,7 +639,7 @@ test('Development: authored practice, learning, awakening, bounded forms, interr
 });
 test('Telegram development diagnostic leaves actual player data untouched',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -679,7 +679,7 @@ test('Independent NPC research and bounded procedural creation: failures, time, 
 });
 test('Telegram research diagnostic uses synthetic NPCs and never writes player state or calls AI',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -716,7 +716,7 @@ test('Finite fictional economy: inventory, conserved money, ownership, price cha
 });
 test('Telegram economy diagnostic never reads actual inventory, changes player state or calls AI',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -754,7 +754,7 @@ test('Fictional politics: independent diplomacy, conservation, borders, reputati
 });
 test('Telegram politics diagnostic is synthetic and never saves faction state to actual player',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -795,7 +795,7 @@ test('Fictional geography: weather, calendar, transport, bounded ecology, discov
 });
 test('Telegram geography diagnostic is synthetic and never saves environmental state to actual player',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -838,7 +838,7 @@ test('Authored dynamic storylines: voluntary jobs, missed opportunities, determi
 });
 test('Telegram storyline diagnostic never saves synthetic plots, calls AI or changes actual player data',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -882,7 +882,7 @@ test('Original world generator: reproducible laws, explicit compatibility and in
 });
 test('Telegram world diagnostic and previews are read-only, independent of actual player',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -938,7 +938,7 @@ test('Interrupted observation does not record local news as newly discovered',as
 });
 test('Telegram integrated diagnosis never writes player state, calls AI, or leaks real data',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -986,7 +986,7 @@ test('Server save survives pre-commit failure and lost acknowledgement without a
 });
 test('Telegram server save diagnostic uses separate tables and cleans up without changing player row',async()=>{
  const DB=d1(),log=[];let seq=0,calls=0;
- const env={DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
+ const env={MLW_ADMIN_CHAT_ID:"42",DB,AI:{run:async()=>{calls++;throw Error('must not call AI')}}};
  const tg=async(_e,method,body)=>log.push({method,body});
  const msg=text=>onGameUpdate(env,{update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}},tg);
  const click=data=>onGameUpdate(env,{update_id:++seq,callback_query:{id:'q'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}},tg);
@@ -2385,7 +2385,7 @@ test('Telegram chunked sandbox: read, text-mode commit, guarded erasure and prof
 
 test('Dedicated Telegram large-save diagnostic never accesses real or existing sandbox state and removes all temporary parts',async()=>{
  const DB=d1(),log=[];let seq=9000;
- const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const run=u=>onGameUpdate({DB,MLW_ADMIN_CHAT_ID:"42"},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>{const i=++seq;return run({update_id:i,callback_query:{id:'large'+i,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
  const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
@@ -2505,7 +2505,7 @@ test('Telegram independent archive diagnostic is disposable and guarded sandbox 
  const {deleteSandboxAndPlayer}=await import('./sandbox.js');
  const {compileWorld,generateWorld}=await import('./worlds.js');
  const DB=d1(),log=[];let seq=9500;
- const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const run=u=>onGameUpdate({DB,MLW_ADMIN_CHAT_ID:"42"},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>{const i=++seq;return run({update_id:i,callback_query:{id:'arc'+i,from:{id:42},message:{chat:{id:42,type:'private'}},data}})};
  const last=()=>log.at(-1),button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
@@ -2554,7 +2554,7 @@ test('An older archived NPC exchange can fill the relevant context slot without 
 test('Telegram selective memory diagnostic reads fewer bodies, verifies versions, NPC privacy and rollback without touching profiles',async()=>{
  const {selectiveMemoryDiagnostics}=await import('./server-save-diagnostics.js');
  const DB=d1(),log=[];let seq=12000;
- const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const run=u=>onGameUpdate({DB,MLW_ADMIN_CHAT_ID:"42"},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>run({update_id:++seq,callback_query:{id:'sel'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
  const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
@@ -2651,7 +2651,7 @@ test('Selective game commits preserve canonical state, archived NPC promise and 
 test('Telegram disaster diagnostic verifies selective real commits, independent restoration and isolated cleanup',async()=>{
  const {resilienceDiagnostics}=await import('./server-save-diagnostics.js');
  const DB=d1(),log=[];let seq=13000;
- const run=u=>onGameUpdate({DB},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
+ const run=u=>onGameUpdate({DB,MLW_ADMIN_CHAT_ID:"42"},u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>run({update_id:++seq,callback_query:{id:'res'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
  const button=p=>log.at(-1).reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
@@ -2758,7 +2758,7 @@ test('External diagnostic and automatic canary are isolated, retry after outage 
 });
 
 test('Telegram external diagnostics distinguish unconfigured R2 from successful actual adapter checks',async()=>{
- const DB=d1(),bucket=fakeR2(),log=[],env={DB};let seq=14000;
+ const DB=d1(),bucket=fakeR2(),log=[],env={MLW_ADMIN_CHAT_ID:"42",DB};let seq=14000;
  const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>run({update_id:++seq,callback_query:{id:'ext'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
@@ -2813,7 +2813,7 @@ test('Separate cloud recovery drill denies alias and nonempty target, restores s
 });
 
 test('Telegram exposes read-only cron status and separate recovery only when isolated binding is provided',async()=>{
- const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),log=[],env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};let seq=15000;
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),log=[],env={MLW_ADMIN_CHAT_ID:"42",DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'};let seq=15000;
  const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>run({update_id:++seq,callback_query:{id:'health'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
@@ -2870,7 +2870,7 @@ test('Immutable external revisions survive head corruption and refuse conflicts,
 
 test('Telegram version diagnostics run only synthetic data, preserve profile and leave scheduled backup untouched',async()=>{
  const {scheduledExternalBackup}=await import('./external-backup.js');
- const DB=d1(),bucket=fakeR2(),log=[],env={DB};let seq=16000;
+ const DB=d1(),bucket=fakeR2(),log=[],env={MLW_ADMIN_CHAT_ID:"42",DB};let seq=16000;
  const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>run({update_id:++seq,callback_query:{id:'versions'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
@@ -2931,7 +2931,7 @@ test('Automatic immutable series: retry failed write, bounded scheduled turns, p
 
 test('Automatic version catalog is read-only in Telegram and distinguishes incomplete, valid and damaged series',async()=>{
  const {scheduledVersionBackup,VERSION_CANARY_ID}=await import('./external-backup.js');
- const DB=d1(),bucket=fakeR2(),env={DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'},log=[];let seq=17000;
+ const DB=d1(),bucket=fakeR2(),env={MLW_ADMIN_CHAT_ID:"42",DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled'},log=[];let seq=17000;
  const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>run({update_id:++seq,callback_query:{id:'cat'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
@@ -3044,7 +3044,7 @@ test('Independent mirror batch failure is atomic and retry preserves the origina
 test('Independent mirror Telegram panels show only verified synthetic results and preserve user state',async()=>{
  const {scheduledVersionAndMirror}=await import('./independent-backup.js');
  const {separateRecoveryDiagnostics}=await import('./backup-health.js');
- const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled'},log=[];let seq=18000;
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={MLW_ADMIN_CHAT_ID:"42",DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled'},log=[];let seq=18000;
  const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendMessage')log.push(b)});
  const msg=text=>run({update_id:++seq,message:{from:{id:42},chat:{id:42,type:'private'},text}});
  const click=data=>run({update_id:++seq,callback_query:{id:'mirror'+seq,from:{id:42},message:{chat:{id:42,type:'private'}},data}});
@@ -3122,7 +3122,7 @@ test('Portable synthetic export and offline recovery survive complete loss of cl
 test('Portable Telegram delivery is owner-only, explicit, synthetic and leaves profiles unchanged',async()=>{
  const {scheduledVersionAndMirror}=await import('./independent-backup.js');
  const {verifyPortableBackup}=await import('./portable-backup.js');
- const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled',MLW_INDEPENDENT_MIRROR:'enabled'},log=[];
+ const DB=d1(),RECOVERY_DB=d1(),bucket=fakeR2(),env={MLW_ADMIN_CHAT_ID:"42",DB,RECOVERY_DB,BACKUP_BUCKET:bucket,MLW_EXTERNAL_SYNTHETIC:'enabled',MLW_EXTERNAL_VERSIONS:'enabled',MLW_INDEPENDENT_MIRROR:'enabled'},log=[];
  let seq=19000,failDelivery=false;
  const run=u=>onGameUpdate(env,u,async(_e,m,b)=>{if(m==='sendDocument'&&failDelivery)throw Error('delivery failed');log.push({m,b})});
  const msg=(id,text)=>run({update_id:++seq,message:{from:{id},chat:{id,type:'private'},text}});
@@ -3139,7 +3139,7 @@ test('Portable Telegram delivery is owner-only, explicit, synthetic and leaves p
   await msg(42,'/admin');await click(42,button('diagnostics'));await click(42,button('diagnostics_portable'));
   const exportButton=button('diagnostics_portable_export');assert.equal(docs().length,0);
   await click(43,exportButton);assert.equal(docs().length,0);
-  await msg(43,'/admin');await click(43,button('diagnostics'));await click(43,button('diagnostics_portable'));assert.match(last().text,/только назначенному владельцу/);
+  await msg(43,'/admin');assert.match(last().text,/только назначенному владельцу/);
   failDelivery=true;await click(42,exportButton);assert.match(last().text,/Экспорт не подтверждён/);assert.equal(docs().length,0);
   failDelivery=false;await click(42,exportButton);assert.equal(docs().length,1);
   const form=docs()[0].b;assert.equal(form.get('chat_id'),'42');
@@ -3148,4 +3148,45 @@ test('Portable Telegram delivery is owner-only, explicit, synthetic and leaves p
   assert.match(last().text,/требует скачивания/);
   assert.deepEqual(DB.sql.prepare('SELECT * FROM mlw_players_v1').all(),profiles);
  }finally{DB.sql.close();RECOVERY_DB.sql.close()}
+});
+
+test('Technical admin is fail-closed, checked on every callback before storage and isolated from player data',async()=>{
+ const DB=d1(),env={DB,MLW_ADMIN_CHAT_ID:'42'},log=[];
+ let seq=21000,aiCalls=0;
+ env.AI={run:async()=>{aiCalls++;throw Error('Unexpected AI')}};
+ const invoke=(u,e=env)=>onGameUpdate(e,{update_id:++seq,...u},async(_e,m,b)=>log.push({m,b}));
+ const message=(id,text,e=env)=>invoke({message:{from:{id},chat:{id,type:'private'},text}},e);
+ const callback=(id,data,e=env,chat=id,type='private')=>invoke({callback_query:{id:'a'+seq,from:{id},message:{chat:{id:chat,type}},data}},e);
+ const last=()=>log.filter(x=>x.m==='sendMessage').at(-1).b;
+ const button=p=>last().reply_markup.inline_keyboard.flat().find(b=>b.callback_data.startsWith(p+'~')).callback_data;
+ const rows=()=>DB.sql.prepare('SELECT * FROM mlw_players_v1 ORDER BY telegram_id').all();
+ try{
+  // An unauthorized call must not even need a database.
+  for(const bad of [undefined,'',' 42','042',42,'43,42']){
+   await message(42,'/admin',{MLW_ADMIN_CHAT_ID:bad});
+   assert.match(last().text,/только назначенному владельцу/);
+  }
+  for(const id of [42,43]){
+   await message(id,'/start');await callback(id,'consent~0');
+  }
+  await message(42,'/menu');const adminButton=button('admin');
+  await callback(42,adminButton);await callback(42,button('diagnostics'));
+  const routes=last().reply_markup.inline_keyboard.flat().filter(b=>b.callback_data.startsWith('diagnostics_')).map(b=>b.callback_data.split('~')[0]);
+  const ownerRevision=adminButton.split('~')[1];
+  await message(43,'/menu');assert.equal(last().reply_markup.inline_keyboard.flat().some(b=>b.callback_data.startsWith('admin~')),false);
+  const support=button('support'),userRevision=support.split('~')[1];
+  await callback(43,support);assert.doesNotMatch(JSON.stringify(last()),/diagnostics/);
+  const before=rows();
+  await message(43,'/admin@multiverselivingworldbot');assert.match(last().text,/только назначенному владельцу/);
+  for(const route of ['admin','diagnostics','diagnostics_portable_export',...routes]){
+   for(const rev of [ownerRevision,userRevision]){
+    await callback(43,route+'~'+rev,{MLW_ADMIN_CHAT_ID:'42'});
+    assert.match(last().text,/только назначенному владельцу/);
+   }
+  }
+  await callback(42,adminButton,{MLW_ADMIN_CHAT_ID:'43'});assert.match(last().text,/только назначенному владельцу/);
+  const count=log.length;await callback(43,adminButton,env,42);await callback(42,adminButton,env,42,'group');assert.equal(log.length,count);
+  assert.deepEqual(rows(),before);assert.equal(aiCalls,0);assert.equal(log.some(x=>x.m==='sendDocument'),false);
+  await message(43,'/sandbox');assert.match(last().text,/Искусственный персонаж/);
+ }finally{DB.sql.close()}
 });

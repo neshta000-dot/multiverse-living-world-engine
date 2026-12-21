@@ -47,6 +47,9 @@ const MENU=[['✨ Новая реинкарнация','new'],['🌐 Катал�
 const PREFERENCES={language:'Язык',style:'Стиль повествования',answer_length:'Длина ответа',content_limits:'Ограничения содержания',genre:'Жанр',atmosphere:'Атмосфера',illustrations:'Иллюстрации',notification_preferences:'Уведомления',interface_preferences:'Интерфейс',reincarnation_preferences:'Предпочтения реинкарнации'};
 const COMMANDS='status profile skills inventory equipment relations world location time timeline npc quests journal recap skip pause continue save quicksave load saves checkpoint export archive memory menu settings help admin consistency correct restart ooc style rules new update version changelog rollback channel update-settings update-status backup migrate compatibility releases repository'.split(' ');
 const BACK=[['0. Главное меню','menu']];
+// Runtime-only owner configuration; absent or malformed configuration denies access.
+const isAdmin=(env,id)=>typeof env.MLW_ADMIN_CHAT_ID==='string'&&/^[1-9][0-9]{0,15}$/.test(env.MLW_ADMIN_CHAT_ID)&&env.MLW_ADMIN_CHAT_ID===id;
+const isAdminAction=(a)=>a==='admin'||a==='diagnostics'||a.startsWith('diagnostics_');
 const PRIVACY='🔐 Хранение игровых данных\n\nДля продолжения необходимо согласие игрока 18+. Сервер Cloudflare D1 хранит идентификатор Telegram, анкету, настройки, долговременную игровую память и сохранения, отдельно для каждого игрока. По отдельному разрешению два раздела анкеты (мир и способности) могут проверяться Workers AI; в будущих игровых сценах текст также будет обрабатываться Workers AI. Владелец сервера технически имеет доступ к базе. Telegram и Cloudflare обрабатывают данные по своим условиям. Не вводи реальные персональные данные, пароли или токены. Мы не отправляем сохранения в GitHub и не собираем игровую аналитику. /export — скачать данные; /delete_data — отозвать согласие и удалить активные записи. Уведомления о релизах вне чата выключены по умолчанию; их можно включить или выключить в разделе обновлений. Перед миграцией сохраняется полная копия игровых данных. Копии в Telegram и резервные копии провайдеров могут сохраняться по их правилам. Полигон /sandbox после отдельного подтверждения хранит искусственное состояние и предыдущую копию отдельно; в нём нельзя вводить личные данные. /test работает без ИИ; /test_ai, /test_prose и /test_story отдельно разрешают обработку фактов искусственного мира, категорий текущего и до трёх прошлых обращений к этому NPC, разрешённых прошлых реплик NPC и открытых условий сцены Workers AI для данного хода, без передачи исходных слов и анкеты. Свободное управление обычным текстом включается отдельно в полигоне, без ИИ по умолчанию. После отдельного явного подтверждения режима с ИИ передаются только открытые факты искусственного мира и разрешённый контекст, как в /test_story, до выхода из режима; исходный текст не передаётся. Выход в меню отключает режим. Удаление полигона стирает состояние и копию, оставляя только техническую отметку против повторной доставки. /delete_data удаляет и эту отметку. Без согласия данные игры не сохраняются.';
 const CREATE='CREATE TABLE IF NOT EXISTS mlw_players_v1 (telegram_id TEXT PRIMARY KEY, rev INTEGER NOT NULL, state TEXT NOT NULL)';
 const fresh=()=>({schema:1,session:crypto.randomUUID().slice(0,12),engine:VERSION,consentAt:new Date().toISOString(),screen:'menu',section:0,profile:Array(8).fill(null),confirmed:false,settings:{language:'Русский'},updateMode:'auto',sourceConsent:false,saves:[],lastUpdate:null,releaseNotifications:false,migrationBackups:[],memory:newMemory()});
@@ -142,7 +145,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(msg?.chat?.type!=='private')return;
  const actor=cb?.from?.id??msg.from?.id;
  if(!Number.isSafeInteger(actor)||actor!==msg.chat.id)return;
- const id=String(actor);
+ const id=String(actor),admin=isAdmin(env,id);
  const text=typeof msg.text==='string'?msg.text.trim():'';
  const [action,revision]=cb?String(cb.data||'').split('~'):['',''];
  const command=!cb&&text.startsWith('/')?text.split(/\s+/)[0].split('@')[0]:'';
@@ -155,6 +158,8 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  };
  if(cb)await telegram(env,'answerCallbackQuery',{callback_query_id:cb.id});
  if(!cb&&!text)return;
+ // Authorize before any player, sandbox, AI or diagnostic database operation.
+ if(!admin&&(command==='/admin'||(cb&&isAdminAction(action))))return send('Технические функции доступны только назначенному владельцу.');
  if(command==='/version')return send(VERSION);
  if(command==='/repository')return send(REPO);
  if(command==='/changelog')return send(REPO+'/blob/main/CHANGELOG.md');
@@ -186,7 +191,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  };
  const menu=async()=>{
   const p=profileInfo(row.s);
-  return display(header('Главное меню')+'Между мирами пробуждается пространство вне времени.\n\nМир: '+(p.world||'Не выбран')+'\nПерсонаж: '+(p.name||'Не создан')+'\nИгровое время: Не запущено\n\n◇ РЕЖИМ ОЖИДАНИЯ ◇',MENU);
+  return display(header('Главное меню')+'Между мирами пробуждается пространство вне времени.\n\nМир: '+(p.world||'Не выбран')+'\nПерсонаж: '+(p.name||'Не создан')+'\nИгровое время: Не запущено\n\n◇ РЕЖИМ ОЖИДАНИЯ ◇',admin?MENU:MENU.map(([label,route])=>route==='admin'?['👁 Администратор мультивселенной','support']:[label,route]));
  };
  const section=()=>display(header('РЕИНКАРНАЦИЯ · '+(row.s.section+1)+'/8 — '+SECTION[row.s.section][0])+SECTION[row.s.section][1]+'\n\n'+(row.s.profile[row.s.section]?'Сохранено: '+row.s.profile[row.s.section]+'\n\n':'')+'Отправь ответ одним сообщением.',[...(row.s.section>=2?[['Пропустить','skip_section']]:[]),...(row.s.section>0?[['Назад','prev_section']]:[]),...BACK]);
  const preview=()=>display(header('ПРОФИЛЬ ПЕРСОНАЖА')+review(row.s)+'\n\nПрофиль не запускает историю. Проверка совместимости — отдельный этап.',[['Проверить совместимость','compatibility'],['Подтвердить анкету','confirm_profile'],['Изменить анкету','edit_profile'],...BACK]);
@@ -213,7 +218,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  if(a.startsWith('apply_update:')&&!apply)return display('Предложение устарело. Проверь обновления заново.',[['Обновления','update_settings']]);
  const explicit=['update','migrate'].includes(a)||apply;
  const decision=migrationDecision(s,release,explicit);
- const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','diagnostics_dynamic','diagnostics_living','diagnostics_psychology','diagnostics_social','diagnostics_combat','diagnostics_development','diagnostics_research','diagnostics_economy','diagnostics_politics','diagnostics_geography','diagnostics_storylines','diagnostics_worlds','diagnostics_integration','diagnostics_saves','diagnostics_large_saves','diagnostics_archive','diagnostics_selective','diagnostics_resilience','diagnostics_external','diagnostics_backup_versions','diagnostics_version_catalog','diagnostics_independent_mirror','diagnostics_independent_restore','diagnostics_portable','diagnostics_portable_export','diagnostics_backup_health','diagnostics_separate_recovery','catalog','status','skills','inventory','equipment','time','location','pause','skip'];
+ const safeActions=['menu','settings','update_settings','archive','export','export_public','export_full','memory','timeline','journal','npc','relations','world','recap','consistency','correct','prune_backup','prune_backup_confirm','privacy','delete_confirm','delete_execute','source_yes','notify_toggle','help','rules','admin','support','releases','compatibility','diagnostics','diagnostics_ai','diagnostics_narrative','diagnostics_dynamic','diagnostics_living','diagnostics_psychology','diagnostics_social','diagnostics_combat','diagnostics_development','diagnostics_research','diagnostics_economy','diagnostics_politics','diagnostics_geography','diagnostics_storylines','diagnostics_worlds','diagnostics_integration','diagnostics_saves','diagnostics_large_saves','diagnostics_archive','diagnostics_selective','diagnostics_resilience','diagnostics_external','diagnostics_backup_versions','diagnostics_version_catalog','diagnostics_independent_mirror','diagnostics_independent_restore','diagnostics_portable','diagnostics_portable_export','diagnostics_backup_health','diagnostics_separate_recovery','catalog','status','skills','inventory','equipment','time','location','pause','skip'];
  const safe=safeActions.includes(a)||a.startsWith('wp:')||a.startsWith('mode:')||a.startsWith('pref:')||a==='pref_confirm'||(!a&&s.screen.startsWith('pref:'));
  const offered=()=>display('Доступно обновление V'+release.version+' ('+release.type+').\nТвои данные останутся на сервере; перед переходом создаётся резервная копия. '+(release.type==='MAJOR'?'Крупное обновление требует подтверждения.':'Выбери, когда перейти.'),[['Подтвердить обновление','apply_update:'+release.version],['Позже','update_settings'],['Экспортировать данные','export']]);
  if(decision!=='current'){
@@ -360,6 +365,7 @@ export async function onGameUpdate(env,update,telegram,{release=RELEASE,verifyPa
  }
  if(a==='rules')return display('🔒 9 модулей · 160 параметров · 48 команд\n'+REPO+'/blob/main/'+RELEASE_PATH+'engine.md',BACK);
  if(a==='help')return display(header('РУКОВОДСТВО')+'Доступно сейчас: /menu /new /profile /status /skills /inventory /equipment /time /location /compatibility /settings /save /saves /export /memory /timeline /journal /npc /relations /world /recap /consistency /correct /checkpoint /update /version /rules /privacy /delete_data /sandbox /test /test_ai /test_prose /test_story (только полигон).\n\nПолный официальный справочник: '+REPO+'/blob/main/engine/commands.md\nОстальные игровые команды будут подключены позже.',BACK);
+ if(a==='support')return display(header('АДМИНИСТРАТОР МУЛЬТИВСЕЛЕННОЙ')+'Связь появится после подключения игрового повествования. Поддержка: '+REPO+'/issues',BACK);
  if(a==='admin')return display(header('АДМИНИСТРАТОР МУЛЬТИВСЕЛЕННОЙ')+'Связь появится после подключения игрового повествования. Поддержка: '+REPO+'/issues',[['Проверка игрового движка','diagnostics'],['Игровой полигон','sandbox_view'],...BACK]);
  if(a==='diagnostics'){
   let checks;try{checks=runDiagnostics()}catch{return display('Тест движка не пройден. Игровые данные не изменены.',BACK)}
